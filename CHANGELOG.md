@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- **The refresh token survives an app restart on native (A1)**:
+  - The refresh token was kept only in memory: `TokenStorage.readRefreshToken` and `writeRefreshToken` were never called. After a restart the client had the stored access token but no refresh token, so the session ended as soon as the access token expired (15 minutes on awesome-lambda-auth).
+  - Every refresh token the server sends (login, 2FA, magic link, SMS, refresh, link-verify, enrolment) is now written to the `TokenStorage`, including a rotated one. When none is held in memory, `POST /refresh` and `POST /logout` read it from the storage.
+  - A token of a session that ended meanwhile is still dropped (issue #33): it is not written to the storage or kept in memory.
+  - `NativeAuthClient` binds its `TokenStorage` itself (`AuthHttpClient.useRefreshTokenStorage`), so a client built with `AuthClient(...)` or by hand gets the fix. With the default `InMemoryTokenStorage` nothing changes. A persistent storage must be a secure one (Keychain, Android Keystore): the refresh token is a long-lived credential.
+- **Forced 2FA enrolment is parsed (A3)**: the `403 {"requires2FASetup":true,"tempToken":…,"code":"2FA_SETUP_REQUIRED"}` answer of `POST /login` (a second factor is mandatory and the account has none; awesome-node-auth, awesome-go-auth and awesome-lambda-auth all send it) was a plain `Login failed`. `login()` now returns `requires2fa: true`, `requires2FASetup: true` and the `tempToken`, with no session check, refresh or event.
+- **The answers of `POST /link-verify`, `POST /magic-link/verify` and `POST /sms/verify` no longer trigger a refresh**: their 401/403 (`LINK_SECOND_FACTOR_REQUIRED`, `LINK_SECOND_FACTOR_INVALID`, `INVALID_MAGIC_LINK`, …) are the answer about the emailed token or the code, not an expired session. Before, the client sent `POST /refresh` and, with no session, emitted `loggedOut` (and redirected to the login page unless headless).
+- **`verifyConflictLinkingToken` with a second factor**: when `link-verify` links the account and answers the login 2FA challenge (awesome-go-auth 0.17), the client no longer calls `GET /me` (which refreshed and logged out). It returns success (linked) and opens no session; use `completeConflictLinking` for the temp token. A `403 LINK_SECOND_FACTOR_REQUIRED` is a failure with that `errorCode`.
+
+### Added
+
+- `setup2fa({String? tempToken})` and `verify2faSetup(code, secret, {String? tempToken})`: forced enrolment with the temp token of a `requires2FASetup` login. The token is sent in the body (awesome-go-auth) and as `Authorization: Bearer` (awesome-node-auth); a 401/403 does not trigger a refresh. When the server opens the session on `verify-setup` (awesome-go-auth, awesome-lambda-auth under `EnrolOnLogin`) the user is set and `loggedIn` emitted; otherwise the state stays signed out and the app signs in again.
+- `completeConflictLinking(token, {method, code})` returning `ConflictLinkResult` with a `ConflictLinkStep`: `loggedIn`, `linked`, `secondFactorRequired` (awesome-go-auth `LinkSecondFactor`: the account's TOTP or SMS code is asked before anything is linked, with `availableMethods` and `codeSent`), `twoFactorRequired` (linked; finish the sign-in with `tempToken`), `failed`.
+- `AuthRedirect.parse(Uri)`: reads the pages a server redirect or an emailed link opens — `/account-conflict?provider=…&code=…&email=…`, `/2fa?tempToken=…&methods=…[&code=2FA_SETUP_REQUIRED]`, `/link-account#token=…`, and the magic-link, reset-password, verify-email and change-email links (token from the fragment, then the query), including custom-scheme deep links.
+- `AuthHttpClient.apiGet` / `apiPost` take `refreshOnUnauthorized` (default `true`); `AuthHttpClient.readLogoutBody()`.
+
+### Changed
+
+- An `Authorization` header passed explicitly to `apiGet`/`apiPost`/`apiPatch`/`apiDelete` is no longer replaced by the stored bearer token.
+- `AuthClient` has a new method (`completeConflictLinking`) and new optional parameters on `setup2fa` and `verify2faSetup`: a class that `implements AuthClient` (a hand-written fake) must add them. Callers are unaffected.
+- The wire protocol is unchanged apart from the optional `tempToken` (body and bearer) on `/2fa/setup` and `/2fa/verify-setup`, and `method`/`code` on `/link-verify`.
+
+### Tests
+
+- `test/refresh_token_persistence_test.dart` (A1): login writes the refresh token; a new client on the same storage after the access token expired refreshes with the stored token and gets the user; rotation is written back; logout after a restart sends the stored token and clears the storage; a failed refresh clears it. Four of the five failed before the fix.
+- `test/forced_2fa_enrolment_test.dart` (A3), native and cookie mode: the 403 answer is the enrolment state (failed before the fix); a 403 without `requires2FASetup` stays a failure; enrolment with the temp token opens the session; a server that opens none, and an expired temp token, cause no refresh or event.
+- `test/account_conflict_test.dart`, native and cookie mode: `link-verify` 403/401 and the login challenge, and `magic-link/verify` 401, cause no refresh or `loggedOut` (all eight failed before the fix); the OR-88 flow (second contact, SMS send, code, signed in), a wrong code, the challenge and enrolment answers after linking, linked without a session, `verifyConflictLinkingToken` compatibility, the refresh token of the link-verify session persisted.
+- `test/auth_redirect_test.dart`: the redirect and email-link shapes above.
+
 ## 1.10.7
 
 ### Fixed

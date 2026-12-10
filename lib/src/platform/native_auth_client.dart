@@ -32,10 +32,17 @@ AuthClient createAuthClient(AuthOptions options, {http.Client? httpClient}) {
 /// - Attaches `Authorization: Bearer <token>` to all requests.
 /// - On token refresh the backend returns a new `accessToken` in the response
 ///   body, which is persisted back to [TokenStorage].
+/// - The refresh token is persisted in [TokenStorage] as well, and read back
+///   after an app restart, so the session lasts as long as the refresh token
+///   (see [AuthHttpClient.useRefreshTokenStorage]).
 class NativeAuthClient extends BaseAuthClient {
   final TokenStorage _storage;
 
-  NativeAuthClient(super.options, super.httpClient, this._storage);
+  NativeAuthClient(
+      AuthOptions options, AuthHttpClient httpClient, TokenStorage storage)
+      : _storage = storage,
+        // Bound before the base constructor starts the first session check.
+        super(options, httpClient..useRefreshTokenStorage(storage));
 
   @override
   Future<void> handleLogout({bool revoked = false}) async {

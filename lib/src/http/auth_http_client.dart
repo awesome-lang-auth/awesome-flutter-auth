@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'token_storage.dart';
+
 /// Identifier used to signal that the session was revoked on the server.
 const _kSessionRevoked = 'SESSION_REVOKED';
 
@@ -16,10 +18,20 @@ const _kNoRetryEndpoints = {
   'reset-password',
   'verify-email',
   'confirm',
+  // The emailed token in the body is the credential; its 401/403 answers
+  // (LINK_SECOND_FACTOR_REQUIRED, LINK_SECOND_FACTOR_INVALID, an invalid
+  // token) are not an expired session.
+  'link-verify',
 };
 
-/// Two-segment endpoint that must be excluded separately.
-const _kNoRetryTwoSegment = '2fa/verify';
+/// Two-segment endpoints that must be excluded separately: each exchanges a
+/// one-time credential (a temp token, an emailed token, an SMS code), so a
+/// 401/403 is that credential's answer, not an expired session.
+const _kNoRetryTwoSegment = {
+  '2fa/verify',
+  'magic-link/verify',
+  'sms/verify',
+};
 
 /// Provides CSRF token for web given the full request URL.
 ///
@@ -54,6 +66,10 @@ class AuthHttpClient extends http.BaseClient {
   final BearerTokenProvider? _bearerProvider;
   final BearerTokenSetter? _bearerSetter;
   String? _refreshToken;
+
+  /// Where the native refresh token is persisted (see
+  /// [useRefreshTokenStorage]); `null` keeps it in memory only.
+  TokenStorage? _refreshTokenStorage;
 
   LogoutCallback? _onLogout;
   Future<bool> Function()? _refreshHandler;
@@ -96,6 +112,20 @@ class AuthHttpClient extends http.BaseClient {
   /// Registers the function that performs the token refresh.
   void setRefreshHandler(Future<bool> Function() handler) =>
       _refreshHandler = handler;
+
+  /// Persists the refresh token in [storage] (native, bearer mode).
+  ///
+  /// Every refresh token the server sends (login, 2FA, magic link, refresh,
+  /// link-verify) is written with [TokenStorage.writeRefreshToken], and when
+  /// none is held in memory (after an app restart) `POST /refresh` and
+  /// `POST /logout` read it with [TokenStorage.readRefreshToken]. So a session
+  /// survives a restart for as long as the refresh token lives, not only as
+  /// long as the access token. [NativeAuthClient] calls this with its
+  /// [TokenStorage]. It has no effect in cookie mode, where the refresh token
+  /// is an HttpOnly cookie.
+  void useRefreshTokenStorage(TokenStorage storage) {
+    _refreshTokenStorage = storage;
+  }
 
   /// Clears stored in-memory tokens (such as the refresh token on native).
   void clearTokens() {
@@ -155,6 +185,45 @@ class AuthHttpClient extends http.BaseClient {
     final refreshToken = _refreshToken;
     if (_bearerProvider == null || refreshToken == null) return null;
     return {'refreshToken': refreshToken};
+  }
+
+  /// Like [logoutBody], but when no refresh token is held in memory (after an
+  /// app restart, before any refresh) it reads the persisted one (see
+  /// [useRefreshTokenStorage]).
+  Future<Map<String, String>?> readLogoutBody() async {
+    if (_bearerProvider == null) return null;
+    final refreshToken = _refreshToken ?? await _readStoredRefreshToken();
+    if (refreshToken == null) return null;
+    return {'refreshToken': refreshToken};
+  }
+
+  /// The persisted refresh token, once a clear in flight has completed;
+  /// `null` when there is none or the storage fails.
+  Future<String?> _readStoredRefreshToken() async {
+    final storage = _refreshTokenStorage;
+    if (storage == null) return null;
+    final pending = _pendingTokenClear;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    try {
+      final stored = await storage.readRefreshToken();
+      return (stored == null || stored.isEmpty) ? null : stored;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The refresh token for `POST /refresh` of the session [generation]: the
+  /// one in memory or, after a restart, the persisted one.
+  Future<String?> _currentRefreshToken(int generation) async {
+    final inMemory = _refreshToken;
+    if (inMemory != null) return inMemory;
+    final stored = await _readStoredRefreshToken();
+    if (stored == null || _sessionEndedSince(generation)) return null;
+    return _refreshToken ??= stored;
   }
 
   // -------------------------------------------------------------------------
@@ -231,7 +300,7 @@ class AuthHttpClient extends http.BaseClient {
 
     if (segments.length >= 2) {
       final twoSeg = '${segments[segments.length - 2]}/$last';
-      if (twoSeg == _kNoRetryTwoSegment) return true;
+      if (_kNoRetryTwoSegment.contains(twoSeg)) return true;
     }
 
     return false;
@@ -279,7 +348,11 @@ class AuthHttpClient extends http.BaseClient {
           }
         }
         final bearer = await _bearerProvider();
-        if (bearer != null) headers['Authorization'] = 'Bearer $bearer';
+        // An Authorization header the caller passed (a temp token, for
+        // example) is kept.
+        if (bearer != null && !headers.containsKey('Authorization')) {
+          headers['Authorization'] = 'Bearer $bearer';
+        }
       }
     }
 
@@ -295,19 +368,31 @@ class AuthHttpClient extends http.BaseClient {
   // inherited and used by consumers via [AuthClient.httpClient].
   // -------------------------------------------------------------------------
 
+  /// With [refreshOnUnauthorized] `false` a 401/403 is returned unchanged:
+  /// no refresh, no retry, no logout callback. For requests that carry their
+  /// own credential (a temp token) or that only probe for a session.
   Future<http.Response> apiGet(
     String path, {
     Map<String, String>? headers,
     Map<String, String>? queryParameters,
+    bool refreshOnUnauthorized = true,
   }) =>
-      _send('GET', path, headers: headers, queryParameters: queryParameters);
+      _send('GET', path,
+          headers: headers,
+          queryParameters: queryParameters,
+          refreshOnUnauthorized: refreshOnUnauthorized);
 
+  /// See [apiGet] for [refreshOnUnauthorized].
   Future<http.Response> apiPost(
     String path, {
     Map<String, String>? headers,
     Object? body,
+    bool refreshOnUnauthorized = true,
   }) =>
-      _send('POST', path, headers: headers, body: body);
+      _send('POST', path,
+          headers: headers,
+          body: body,
+          refreshOnUnauthorized: refreshOnUnauthorized);
 
   Future<http.Response> apiPatch(
     String path, {
@@ -334,6 +419,7 @@ class AuthHttpClient extends http.BaseClient {
     Object? body,
     Map<String, String>? queryParameters,
     bool isAbsolute = false,
+    bool refreshOnUnauthorized = true,
   }) async {
     final generation = _sessionGeneration;
     final allHeaders =
@@ -350,7 +436,7 @@ class AuthHttpClient extends http.BaseClient {
     // Tokens in a response to a request of an ended session are dropped.
     if (_sessionEndedSince(generation)) return response;
 
-    await _captureBearerTokens(response);
+    await _captureBearerTokens(response, generation);
 
     // A successful GET /me proves a live session again (issue #33).
     if (_sessionEnded &&
@@ -363,6 +449,7 @@ class AuthHttpClient extends http.BaseClient {
     }
 
     if ((response.statusCode == 401 || response.statusCode == 403) &&
+        refreshOnUnauthorized &&
         !_isExcludedEndpoint(path)) {
       return _handleUnauthorized(method, path, response, generation,
           headers: headers,
@@ -374,7 +461,12 @@ class AuthHttpClient extends http.BaseClient {
     return response;
   }
 
-  Future<void> _captureBearerTokens(http.Response response) async {
+  /// Keeps the tokens of a bearer-mode answer: the access token in the
+  /// [BearerTokenSetter], the refresh token in memory and, when one is set,
+  /// in the refresh-token storage. Dropped once the session [generation] of
+  /// the request has ended.
+  Future<void> _captureBearerTokens(http.Response response,
+      [int? generation]) async {
     if (_bearerSetter == null) return;
     if (response.body.isEmpty) return;
 
@@ -390,7 +482,9 @@ class AuthHttpClient extends http.BaseClient {
         await _bearerSetter(accessToken);
       }
       if (refreshToken != null) {
+        if (generation != null && _sessionEndedSince(generation)) return;
         _refreshToken = refreshToken;
+        await _refreshTokenStorage?.writeRefreshToken(refreshToken);
       }
     } catch (_) {
       // Non-JSON or body without tokens: ignore.
@@ -541,9 +635,12 @@ class AuthHttpClient extends http.BaseClient {
       // managed by the browser. No body is sent; the cookie is included automatically.
       // On native: _bearerProvider is set, _refreshToken is populated from the login
       // response body. If null (e.g. before first login), the refresh will fail gracefully.
-      final body = (_bearerProvider != null && _refreshToken != null)
-          ? {'refreshToken': _refreshToken}
+      // After an app restart the token is read from the refresh-token
+      // storage (see [useRefreshTokenStorage]).
+      final refreshToken = _bearerProvider != null
+          ? await _currentRefreshToken(generation)
           : null;
+      final body = refreshToken != null ? {'refreshToken': refreshToken} : null;
       final response = await _rawSend('POST', '/refresh', headers, body, null);
 
       // The session ended while the refresh was in flight: its tokens must
@@ -551,7 +648,7 @@ class AuthHttpClient extends http.BaseClient {
       if (_sessionEndedSince(generation)) return false;
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        await _captureBearerTokens(response);
+        await _captureBearerTokens(response, generation);
         return true;
       }
       return false;
@@ -585,7 +682,7 @@ class AuthHttpClient extends http.BaseClient {
     // Tokens in a response to a request of an ended session are dropped.
     if (_sessionEndedSince(generation)) return _toStreamedResponse(response);
 
-    await _captureBearerTokens(response);
+    await _captureBearerTokens(response, generation);
 
     if ((response.statusCode == 401 || response.statusCode == 403) &&
         !_isExcludedEndpoint(request.url.path)) {

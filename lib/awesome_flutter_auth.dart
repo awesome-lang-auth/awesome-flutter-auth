@@ -14,6 +14,7 @@ export 'src/auth_options.dart';
 export 'src/auth_state.dart';
 export 'src/auth_user.dart';
 export 'src/http/token_storage.dart';
+export 'src/models/auth_redirect.dart';
 export 'src/models/auth_result.dart';
 export 'src/models/session_info.dart';
 export 'src/models/ui_config.dart';

@@ -75,6 +75,100 @@ void main() {
         expect(result.tempToken, 'enrol-2');
         expect(events.where((e) => e.type == AuthEventType.loggedIn), isEmpty);
       });
+
+      test('the enrolment completes with the temp token and opens the session',
+          () async {
+        var enrolled = false;
+        final server = FakeServer((request) async {
+          switch (request.url.path) {
+            case '/auth/login':
+              return jsonResp(403, {
+                'requires2FASetup': true,
+                'tempToken': 'enrol-1',
+                'code': '2FA_SETUP_REQUIRED',
+              });
+            case '/auth/2fa/setup':
+              return jsonResp(200, {
+                'secret': 'JBSWY3DPEHPK3PXP',
+                'otpauthUrl': 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP',
+              });
+            case '/auth/2fa/verify-setup':
+              enrolled = true;
+              return jsonResp(200, {
+                'success': true,
+                'accessToken': 'a1',
+                'refreshToken': 'r1',
+              });
+            case '/auth/me':
+              return enrolled
+                  ? jsonResp(200, testUser)
+                  : jsonResp(401, {'error': 'Unauthorized'});
+          }
+          return jsonResp(404);
+        });
+        final client = mode.value(server);
+        final events = recordEvents(client);
+
+        final login = await client.login('test@example.com', 'pw');
+        final setup = await client.setup2fa(tempToken: login.tempToken);
+        final verify = await client.verify2faSetup('123456', setup.data!.secret,
+            tempToken: login.tempToken);
+        await settle();
+
+        expect(setup.success, isTrue);
+        expect(verify.success, isTrue);
+        for (final path in ['/auth/2fa/setup', '/auth/2fa/verify-setup']) {
+          final request = server.to(path).single;
+          expect(FakeServer.bodyOf(request)!['tempToken'], 'enrol-1');
+          expect(request.headers['Authorization'], 'Bearer enrol-1');
+        }
+        expect(FakeServer.bodyOf(server.to('/auth/2fa/verify-setup').single),
+            containsPair('token', '123456'));
+        expect(client.state.isAuthenticated, isTrue);
+        expect(events.map((e) => e.type), [AuthEventType.loggedIn]);
+        expect(server.to('/auth/refresh'), isEmpty);
+      });
+
+      test(
+          'an enrolment that opens no session (node) leaves the state '
+          'signed out, without refresh or logout', () async {
+        final server = FakeServer((request) async {
+          switch (request.url.path) {
+            case '/auth/2fa/verify-setup':
+              return jsonResp(200, {'success': true});
+          }
+          return jsonResp(401, {'error': 'Unauthorized'});
+        });
+        final client = mode.value(server);
+        final events = recordEvents(client);
+
+        final verify =
+            await client.verify2faSetup('123456', 'S', tempToken: 'enrol-1');
+        await settle();
+
+        expect(verify.success, isTrue);
+        expect(client.state.isAuthenticated, isFalse);
+        expect(server.to('/auth/refresh'), isEmpty);
+        expect(events, isEmpty);
+      });
+
+      test('an expired temp token is a failure, not an expired session',
+          () async {
+        final server = FakeServer((request) async => jsonResp(401, {
+              'error': 'Invalid or expired temporary token',
+              'code': 'INVALID_TEMP_TOKEN',
+            }));
+        final client = mode.value(server);
+        final events = recordEvents(client);
+
+        final setup = await client.setup2fa(tempToken: 'enrol-old');
+        await settle();
+
+        expect(setup.success, isFalse);
+        expect(setup.errorCode, 'INVALID_TEMP_TOKEN');
+        expect(server.to('/auth/refresh'), isEmpty);
+        expect(events, isEmpty);
+      });
     });
   }
 }
