@@ -318,7 +318,7 @@ if (result.success && !result.requires2fa) {
 | Field | Type | Description |
 |---|---|---|
 | `requires2fa` | `bool` | `true` when a 2FA step is needed before authentication completes |
-| `requires2FASetup` | `bool` | `true` only when a 200/201 login answer carries both `requiresTwoFactor: true` and `requires2FASetup: true`; see [Forced 2FA enrolment](#forced-2fa-enrolment) |
+| `requires2FASetup` | `bool` | `true` when the account must enrol a second factor before it can sign in; see [Forced 2FA enrolment](#forced-2fa-enrolment) |
 | `tempToken` | `String?` | Temporary session token to pass to the 2FA verification calls |
 | `availableMethods` | `List<String>` | Methods the user can use (e.g. `['totp', 'sms', 'magic-link']`) |
 
@@ -330,12 +330,24 @@ When 2FA is required for an account that has no second factor it can use, awesom
 { "requires2FASetup": true, "tempToken": "…", "code": "2FA_SETUP_REQUIRED" }
 ```
 
-`login()` does not surface this answer today. It reads `requiresTwoFactor` and `requires2FASetup` only from a 200 or 201, so on this 403 it returns a plain failure:
+`login()` returns it as the enrolment state: `requires2fa` and `requires2FASetup` are `true`, `tempToken` is the token above and `availableMethods` is empty. No session check, refresh or event happens. Enrol with the temp token:
 
-- `success` is `false` and `error` is the generic `'Login failed'`;
-- `requires2FASetup` is `false`, `errorCode` is `null` and `tempToken` is `null`.
+```dart
+final result = await auth.login(email, password);
+if (result.requires2FASetup) {
+  final setup = await auth.setup2fa(tempToken: result.tempToken);
+  // Show setup.data!.otpauthUrl as a QR code, then ask for the first code.
+  final done = await auth.verify2faSetup(code, setup.data!.secret,
+      tempToken: result.tempToken);
+  if (done.success && auth.state.isAuthenticated) {
+    // awesome-go-auth / awesome-lambda-auth (EnrolOnLogin): signed in.
+  } else if (done.success) {
+    // awesome-node-auth: enrolled; sign in again with the new factor.
+  }
+}
+```
 
-The app cannot tell this case from a wrong password, and `requires2FASetup` is never `true` against these servers. Enrol a second factor while the account can still sign in (for example `setup2fa()` and `verify2faSetup()` from an authenticated session) before 2FA becomes mandatory for it.
+The temp token is sent in the body and as `Authorization: Bearer`, so both server families accept it. A 401/403 on these two calls (an expired temp token) is returned as a failure, with no refresh and no logout.
 
 ---
 
@@ -601,7 +613,8 @@ await auth.verifyLinkingToken(linkingToken, 'github');
 // 1. Request a conflict-resolution linking email
 await auth.requestConflictLinkingEmail('user@example.com', 'github');
 
-// 2. Verify the conflict token (merges accounts and logs the user in)
+// 2. Verify the conflict token (merges accounts and logs the user in);
+//    completeConflictLinking (below) also handles a second factor.
 await auth.verifyConflictLinkingToken(conflictToken);
 
 // ── Manage linked accounts ────────────────────────────────────────────────────
@@ -613,6 +626,42 @@ final accounts = await auth.getLinkedAccounts();
 // Remove a linked provider
 await auth.unlinkAccount('github', providerAccountId);
 ```
+
+---
+
+### Account conflict with a second factor (awesome-go-auth 0.17+)
+
+A provider sign-in whose address already belongs to an account is never linked automatically: the server redirects to `/account-conflict?provider=…&code=OAUTH_ACCOUNT_CONFLICT&email=…`. The app asks the user to confirm by email, and the emailed link opens `/link-account#token=…`. A realm with `LinkSecondFactor` on also asks the account's second contact (TOTP or SMS) before it links, and an account with 2FA finishes the sign-in with its second factor. `AuthRedirect.parse` reads both pages, and `completeConflictLinking` drives the rest:
+
+```dart
+final redirect = AuthRedirect.parse(Uri.base); // or the deep-link URI
+switch (redirect.kind) {
+  case AuthRedirectKind.accountConflict:
+    // "You already have an account with this address": send the email.
+    await auth.requestConflictLinkingEmail(redirect.email!, redirect.provider!);
+  case AuthRedirectKind.linkAccount:
+    var r = await auth.completeConflictLinking(redirect.token!);
+    if (r.step == ConflictLinkStep.secondFactorRequired) {
+      // r.availableMethods: 'totp' and/or 'sms'. For SMS, send the code first:
+      // await auth.completeConflictLinking(token, method: 'sms');
+      r = await auth.completeConflictLinking(redirect.token!,
+          method: 'totp', code: codeFromUser);
+    }
+    // r.step:
+    // - loggedIn: linked and signed in;
+    // - twoFactorRequired: linked; validate2fa(r.tempToken!, code);
+    // - linked: linked, no session; sign in again;
+    // - secondFactorRequired: still waiting for a code;
+    // - failed: e.g. LINK_SECOND_FACTOR_INVALID: the token is burnt, start again.
+  case AuthRedirectKind.twoFactor:
+    // Provider sign-in of an account with 2FA: no session yet.
+    await auth.validate2fa(redirect.tempToken!, codeFromUser);
+  default:
+    break;
+}
+```
+
+`email` and `provider` come from the URL: display them, and let the server decide. The 401/403 answers of `/link-verify` never trigger a refresh or a logout.
 
 ---
 
@@ -730,7 +779,7 @@ if (result.success) {
 
 ## Custom TokenStorage
 
-On native platforms, provide a custom `TokenStorage` implementation to persist tokens across app restarts. `flutter_secure_storage` is **not** a dependency of this package — add it to your own `pubspec.yaml`.
+On native platforms, provide a custom `TokenStorage` implementation to persist tokens across app restarts. The client writes the access and the refresh token on every login and refresh, and after a restart it reads the refresh token back for `POST /refresh` and `POST /logout`, so the user stays signed in for as long as the refresh token lives. The refresh token is a long-lived credential: use the platform's secure storage, never plain preferences. `flutter_secure_storage` is **not** a dependency of this package — add it to your own `pubspec.yaml`.
 
 ```yaml
 # In your app's pubspec.yaml
@@ -838,14 +887,19 @@ The following endpoints always receive the raw response — they are never retri
 | `reset-password` | Token-based, not session-based |
 | `verify-email` | Token-based |
 | `confirm` | One-time confirmation token flow |
+| `link-verify` | The emailed token (and the OR-88 code) is the credential |
 | `2fa/verify` | Uses a temp token, not a session token |
+| `magic-link/verify` | The emailed token is the credential |
+| `sms/verify` | The SMS code is the credential |
+
+`setup2fa` and `verify2faSetup` with a `tempToken` (forced enrolment) are not retried either, and `apiGet`/`apiPost` take `refreshOnUnauthorized: false` for your own requests of that kind.
 
 ### Web vs native refresh
 
 | | Web | Native |
 |---|---|---|
 | Token location | HttpOnly cookie | `TokenStorage` |
-| Refresh request body | Empty (browser sends the HttpOnly cookie automatically) | `{"refreshToken": "..."}` from the last login or refresh response, with `X-Auth-Strategy: bearer` and `Authorization: Bearer <accessToken>` |
+| Refresh request body | Empty (browser sends the HttpOnly cookie automatically) | `{"refreshToken": "..."}` from the last login or refresh response (read from `TokenStorage` after a restart), with `X-Auth-Strategy: bearer` and `Authorization: Bearer <accessToken>` |
 | New token delivery | Cookie set by server | `accessToken` field in JSON response body |
 
 ---

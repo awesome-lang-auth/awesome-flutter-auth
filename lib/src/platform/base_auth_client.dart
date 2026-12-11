@@ -167,6 +167,62 @@ abstract class BaseAuthClient implements AuthClient {
     }
   }
 
+  /// `GET /me` after a step that may or may not have opened a session (for
+  /// example an enrolment with a temp token against a server that does not
+  /// sign in on it): a 401/403 means no session, not an expired one, so no
+  /// refresh and no logout. On success the user is set and
+  /// [AuthEventType.loggedIn] is emitted.
+  Future<AuthUser?> _probeNewSession() async {
+    try {
+      final response =
+          await httpClient.apiGet('/me', refreshOnUnauthorized: false);
+      if (response.statusCode == 200) {
+        final data = _parseBody(response);
+        if (data != null) {
+          final user = AuthUser.fromJson(data);
+          _state.setUser(user);
+          _eventsController
+              .add(AuthEvent(type: AuthEventType.loggedIn, user: user));
+          return user;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// The 2FA challenge bodies `POST /login` answers, which `POST /link-verify`
+  /// with `loginAfterLinking` answers too:
+  /// `200 {"requiresTwoFactor":true,"tempToken":…,"available2faMethods":[…]}`
+  /// and the forced-enrolment
+  /// `403 {"requires2FASetup":true,"tempToken":…,"code":"2FA_SETUP_REQUIRED"}`.
+  /// Returns `null` for any other answer.
+  ({String tempToken, List<String> methods, bool setup})? _twoFactorChallenge(
+      http.Response response, Map<String, dynamic>? data) {
+    if (data == null) return null;
+    final rawTempToken = data['tempToken'];
+    final tempToken = rawTempToken is String ? rawTempToken : '';
+    final ok = response.statusCode == 200 || response.statusCode == 201;
+    if (ok && data['requiresTwoFactor'] == true) {
+      return (
+        tempToken: tempToken,
+        // Validated eagerly: non-string entries are dropped (issue #31).
+        methods: _stringList(data['available2faMethods']),
+        setup: data['requires2FASetup'] == true,
+      );
+    }
+    // A3: the forced-enrolment answer is a 403, and it is not an error.
+    if (response.statusCode == 403 &&
+        (data['requires2FASetup'] == true ||
+            data['code'] == '2FA_SETUP_REQUIRED')) {
+      return (
+        tempToken: tempToken,
+        methods: _stringList(data['available2faMethods']),
+        setup: true,
+      );
+    }
+    return null;
+  }
+
   @override
   Future<List<SessionInfo>> getActiveSessions() async {
     final response = await httpClient.apiGet('/sessions');
@@ -227,17 +283,16 @@ abstract class BaseAuthClient implements AuthClient {
 
     final data = _parseBody(response);
 
-    if (response.statusCode == 200 || response.statusCode == 201) {
-      if (data != null && data['requiresTwoFactor'] == true) {
-        final rawTempToken = data['tempToken'];
-        return LoginResult.requires2FA(
-          tempToken: rawTempToken is String ? rawTempToken : '',
-          // Validated eagerly: non-string entries are dropped (issue #31).
-          availableMethods: _stringList(data['available2faMethods']),
-          requires2FASetup: data['requires2FASetup'] == true,
-        );
-      }
+    final challenge = _twoFactorChallenge(response, data);
+    if (challenge != null) {
+      return LoginResult.requires2FA(
+        tempToken: challenge.tempToken,
+        availableMethods: challenge.methods,
+        requires2FASetup: challenge.setup,
+      );
+    }
 
+    if (response.statusCode == 200 || response.statusCode == 201) {
       final user = await checkSession();
       if (user != null) {
         _eventsController
@@ -316,7 +371,8 @@ abstract class BaseAuthClient implements AuthClient {
     // Read before handleLogout() clears the tokens. Bearer mode only: the
     // servers revoke the session by this refresh token when the access
     // token has expired.
-    final body = httpClient.logoutBody;
+    // After an app restart the refresh token is read from the TokenStorage.
+    final body = await httpClient.readLogoutBody();
     try {
       await httpClient.apiPost('/logout', body: body);
     } catch (_) {}
@@ -481,8 +537,15 @@ abstract class BaseAuthClient implements AuthClient {
   // -------------------------------------------------------------------------
 
   @override
-  Future<AuthResult<TotpSetupData>> setup2fa() async {
-    final response = await httpClient.apiPost('/2fa/setup');
+  Future<AuthResult<TotpSetupData>> setup2fa({String? tempToken}) async {
+    final response = tempToken == null
+        ? await httpClient.apiPost('/2fa/setup')
+        : await httpClient.apiPost(
+            '/2fa/setup',
+            headers: _tempTokenHeaders(tempToken),
+            body: {'tempToken': tempToken},
+            refreshOnUnauthorized: false,
+          );
     if (response.statusCode >= 200 && response.statusCode < 300) {
       final data = _parseBody(response);
       if (data != null) {
@@ -498,17 +561,41 @@ abstract class BaseAuthClient implements AuthClient {
   }
 
   @override
-  Future<AuthResult<void>> verify2faSetup(String code, String secret) async {
+  Future<AuthResult<void>> verify2faSetup(String code, String secret,
+      {String? tempToken}) async {
+    if (tempToken == null) {
+      final response = await httpClient.apiPost(
+        '/2fa/verify-setup',
+        body: {'token': code, 'secret': secret},
+      );
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await checkSession();
+        return AuthResult.success();
+      }
+      return _failure(response);
+    }
+
+    // Forced enrolment (A3): the temp token of the 2FA_SETUP_REQUIRED answer
+    // is the credential. awesome-go-auth and awesome-lambda-auth (under
+    // EnrolOnLogin) open the session here; awesome-node-auth does not, and
+    // the app signs in again.
     final response = await httpClient.apiPost(
       '/2fa/verify-setup',
-      body: {'token': code, 'secret': secret},
+      headers: _tempTokenHeaders(tempToken),
+      body: {'token': code, 'secret': secret, 'tempToken': tempToken},
+      refreshOnUnauthorized: false,
     );
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      await checkSession();
+      await _probeNewSession();
       return AuthResult.success();
     }
     return _failure(response);
   }
+
+  /// The enrolment routes read the temp token from the body (awesome-go-auth)
+  /// or as a bearer credential (awesome-node-auth); both are sent.
+  static Map<String, String> _tempTokenHeaders(String tempToken) =>
+      {'Authorization': 'Bearer $tempToken'};
 
   @override
   Future<AuthResult<void>> validate2fa(
@@ -628,13 +715,75 @@ abstract class BaseAuthClient implements AuthClient {
 
   @override
   Future<AuthResult<void>> verifyConflictLinkingToken(String token) async {
-    final response = await httpClient.apiPost('/link-verify',
-        body: {'token': token, 'loginAfterLinking': true});
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      await _emitLoggedInEvent();
-      return AuthResult.success();
+    final result = await completeConflictLinking(token);
+    switch (result.step) {
+      case ConflictLinkStep.loggedIn:
+      case ConflictLinkStep.linked:
+      case ConflictLinkStep.twoFactorRequired:
+        // Linked; with twoFactorRequired the sign-in is not complete:
+        // completeConflictLinking() returns the temp token for it.
+        return AuthResult.success();
+      case ConflictLinkStep.secondFactorRequired:
+        return AuthResult.failure(
+          result.error ?? 'A second factor is required to link this account',
+          errorCode: result.errorCode,
+          statusCode: result.statusCode,
+        );
+      case ConflictLinkStep.failed:
+        return AuthResult.failure(
+          result.error ?? 'Request failed',
+          errorCode: result.errorCode,
+          statusCode: result.statusCode,
+        );
     }
-    return _failure(response);
+  }
+
+  @override
+  Future<ConflictLinkResult> completeConflictLinking(
+    String token, {
+    String? method,
+    String? code,
+  }) async {
+    final response = await httpClient.apiPost('/link-verify', body: {
+      'token': token,
+      'loginAfterLinking': true,
+      if (method != null) 'method': method,
+      if (code != null) 'code': code,
+    });
+    final data = _parseBody(response);
+
+    // OR-88: the second contact is asked before anything is linked.
+    if (response.statusCode == 403 &&
+        data != null &&
+        (data['requiresLinkSecondFactor'] == true ||
+            data['code'] == 'LINK_SECOND_FACTOR_REQUIRED')) {
+      return ConflictLinkResult.secondFactorRequired(
+        availableMethods: _stringList(data['available2faMethods']),
+        codeSent: data['codeSent'] == true,
+      );
+    }
+
+    // Linked, and the account needs its second factor to sign in.
+    final challenge = _twoFactorChallenge(response, data);
+    if (challenge != null) {
+      return ConflictLinkResult.twoFactorRequired(
+        tempToken: challenge.tempToken,
+        availableMethods: challenge.methods,
+        requires2FASetup: challenge.setup,
+      );
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final user = await _probeNewSession();
+      return user != null
+          ? ConflictLinkResult.loggedIn(user)
+          : ConflictLinkResult.linked();
+    }
+    return ConflictLinkResult.failure(
+      _errorMessage(response),
+      errorCode: _errorCode(response),
+      statusCode: response.statusCode,
+    );
   }
 
   @override

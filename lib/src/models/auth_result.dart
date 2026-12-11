@@ -114,6 +114,124 @@ class LoginResult extends AuthResult<AuthUser> {
 }
 
 /// Data returned when setting up TOTP two-factor authentication.
+/// Where `AuthClient.completeConflictLinking` left the account-conflict flow.
+enum ConflictLinkStep {
+  /// The provider identity is linked and the session is open
+  /// ([AuthResult.data] is the user).
+  loggedIn,
+
+  /// The provider identity is linked but the server opened no session (for
+  /// example a server that does not sign in after linking). Sign in again.
+  linked,
+
+  /// Nothing is linked yet: the server asks for the account's second contact
+  /// first (`403 LINK_SECOND_FACTOR_REQUIRED`, awesome-go-auth
+  /// `Config.LinkSecondFactor`). Call `AuthClient.completeConflictLinking`
+  /// again with the same token and a code for one of
+  /// [ConflictLinkResult.availableMethods]; for `sms`, first with
+  /// `method: 'sms'` alone to have the code sent. The emailed token stays
+  /// valid until a code is checked; a wrong code burns it.
+  secondFactorRequired,
+
+  /// The provider identity is linked and the account has a second factor:
+  /// finish the sign-in like a [LoginResult] with `requires2fa`, with
+  /// [ConflictLinkResult.tempToken] and one of
+  /// [ConflictLinkResult.availableMethods] (`validate2fa`, `validateSms`,
+  /// `send2faSms`). With [ConflictLinkResult.requires2FASetup] the account must
+  /// enrol a factor first.
+  twoFactorRequired,
+
+  /// The request failed: see [AuthResult.error], [AuthResult.errorCode] (for
+  /// example `LINK_SECOND_FACTOR_INVALID`, after which the flow restarts from
+  /// the provider sign-in) and [AuthResult.statusCode].
+  failed,
+}
+
+/// The result of `AuthClient.completeConflictLinking` (`POST /link-verify`
+/// with `loginAfterLinking`).
+///
+/// [success] is `true` for every step but [ConflictLinkStep.failed], as a
+/// [LoginResult] that asks for 2FA is a success.
+class ConflictLinkResult extends AuthResult<AuthUser> {
+  /// Where the flow stands.
+  final ConflictLinkStep step;
+
+  /// [ConflictLinkStep.secondFactorRequired]: the second contacts the server
+  /// accepts before it links (`totp`, `sms`; never `magic-link`).
+  /// [ConflictLinkStep.twoFactorRequired]: the login 2FA methods.
+  final List<String> availableMethods;
+
+  /// [ConflictLinkStep.secondFactorRequired]: an SMS code was sent.
+  final bool codeSent;
+
+  /// [ConflictLinkStep.twoFactorRequired]: the temp token for the 2FA calls.
+  final String? tempToken;
+
+  /// [ConflictLinkStep.twoFactorRequired]: the account must enrol a second
+  /// factor before it can sign in (`2FA_SETUP_REQUIRED`).
+  final bool requires2FASetup;
+
+  ConflictLinkResult._({
+    required this.step,
+    super.data,
+    super.error,
+    super.errorCode,
+    super.statusCode,
+    this.availableMethods = const [],
+    this.codeSent = false,
+    this.tempToken,
+    this.requires2FASetup = false,
+  }) : super._(success: step != ConflictLinkStep.failed);
+
+  factory ConflictLinkResult.loggedIn(AuthUser user) =>
+      ConflictLinkResult._(step: ConflictLinkStep.loggedIn, data: user);
+
+  factory ConflictLinkResult.linked() =>
+      ConflictLinkResult._(step: ConflictLinkStep.linked);
+
+  factory ConflictLinkResult.secondFactorRequired({
+    required List<String> availableMethods,
+    bool codeSent = false,
+  }) =>
+      ConflictLinkResult._(
+        step: ConflictLinkStep.secondFactorRequired,
+        availableMethods: availableMethods,
+        codeSent: codeSent,
+        errorCode: 'LINK_SECOND_FACTOR_REQUIRED',
+        statusCode: 403,
+      );
+
+  factory ConflictLinkResult.twoFactorRequired({
+    required String tempToken,
+    required List<String> availableMethods,
+    bool requires2FASetup = false,
+  }) =>
+      ConflictLinkResult._(
+        step: ConflictLinkStep.twoFactorRequired,
+        tempToken: tempToken,
+        availableMethods: availableMethods,
+        requires2FASetup: requires2FASetup,
+      );
+
+  factory ConflictLinkResult.failure(
+    String error, {
+    String? errorCode,
+    int? statusCode,
+  }) =>
+      ConflictLinkResult._(
+        step: ConflictLinkStep.failed,
+        error: error,
+        errorCode: errorCode,
+        statusCode: statusCode,
+      );
+
+  @override
+  String toString() =>
+      'ConflictLinkResult(step: ${step.name}, methods: $availableMethods, '
+      'codeSent: $codeSent, requires2FASetup: $requires2FASetup, '
+      'error: $error, errorCode: $errorCode, statusCode: $statusCode)';
+}
+
 class TotpSetupData {
   /// The TOTP secret key, for manual entry in an authenticator app.
   final String secret;

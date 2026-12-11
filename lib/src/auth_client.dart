@@ -139,8 +139,23 @@ abstract class AuthClient {
   /// On success the data carries the `secret`, the `otpauthUrl` and, when
   /// the server renders one, the `qrCode`. A response with no `secret`
   /// string is returned as a failure, not thrown.
-  Future<AuthResult<TotpSetupData>> setup2fa();
-  Future<AuthResult<void>> verify2faSetup(String code, String secret);
+  ///
+  /// Forced enrolment: when [login] returns `requires2FASetup` (the server
+  /// demands a second factor and the account has none), pass the result's
+  /// `tempToken` as [tempToken]. It is sent in the body and as a bearer
+  /// credential, and a 401/403 answer does not trigger a refresh.
+  Future<AuthResult<TotpSetupData>> setup2fa({String? tempToken});
+
+  /// Completes TOTP enrolment: calls `POST $apiPrefix/2fa/verify-setup` with
+  /// the [code] from the authenticator app and the [secret] of [setup2fa].
+  ///
+  /// With [tempToken] (forced enrolment, see [setup2fa]) awesome-go-auth and
+  /// awesome-lambda-auth open the session on success: the user is set and
+  /// [AuthEventType.loggedIn] is emitted. A server that opens no session
+  /// (awesome-node-auth) leaves [state] unauthenticated, and the app signs in
+  /// again with the new factor.
+  Future<AuthResult<void>> verify2faSetup(String code, String secret,
+      {String? tempToken});
   Future<AuthResult<void>> validate2fa(String tempToken, String totpCode);
   Future<AuthResult<void>> disable2fa();
 
@@ -161,7 +176,39 @@ abstract class AuthClient {
   Future<AuthResult<void>> verifyLinkingToken(String token, String provider);
   Future<AuthResult<void>> requestConflictLinkingEmail(
       String email, String provider);
+
+  /// Completes the account-conflict flow with the emailed token: calls
+  /// `POST $apiPrefix/link-verify` with `loginAfterLinking: true`.
+  ///
+  /// Returns success when the account is linked, including when the account
+  /// still needs its second factor to sign in; use [completeConflictLinking]
+  /// to get the temp token for that step and to answer a second-contact
+  /// request (`LINK_SECOND_FACTOR_REQUIRED`, returned here as a failure with
+  /// that [AuthResult.errorCode]).
   Future<AuthResult<void>> verifyConflictLinkingToken(String token);
+
+  /// Completes the account-conflict flow with the emailed [token]
+  /// (`POST $apiPrefix/link-verify`, `loginAfterLinking: true`) and says
+  /// where it stands ([ConflictLinkResult.step]):
+  ///
+  /// - [ConflictLinkStep.loggedIn]: linked and signed in;
+  ///   [AuthEventType.loggedIn] is emitted.
+  /// - [ConflictLinkStep.secondFactorRequired]: nothing linked yet; call
+  ///   again with the same [token] and [method] plus [code] (for `sms`,
+  ///   first with [method] alone to send the code).
+  /// - [ConflictLinkStep.twoFactorRequired]: linked; finish the sign-in with
+  ///   [validate2fa] / [validateSms] and the result's `tempToken`.
+  /// - [ConflictLinkStep.linked]: linked, no session; sign in again.
+  /// - [ConflictLinkStep.failed]: for example `LINK_SECOND_FACTOR_INVALID`
+  ///   (the token is burnt; start again from the provider sign-in).
+  ///
+  /// The 401/403 answers of `/link-verify` never trigger a refresh or a
+  /// logout.
+  Future<ConflictLinkResult> completeConflictLinking(
+    String token, {
+    String? method,
+    String? code,
+  });
   Future<List<dynamic>> getLinkedAccounts();
   Future<AuthResult<void>> unlinkAccount(
       String provider, String providerAccountId);

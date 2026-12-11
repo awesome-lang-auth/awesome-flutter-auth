@@ -1,8 +1,15 @@
 /// Interface for persisting Bearer access and refresh tokens on native platforms.
 ///
+/// The client writes both tokens on every login and refresh, and reads the
+/// refresh token back when it has none in memory (after an app restart), so a
+/// persistent implementation keeps the user signed in for as long as the
+/// refresh token lives. The refresh token is a long-lived credential: keep it
+/// in the platform's secure storage (Keychain, Android Keystore, e.g. through
+/// `flutter_secure_storage`), never in plain preferences.
+///
 /// The default implementation ([InMemoryTokenStorage]) keeps tokens only in
-/// memory. Provide a custom implementation (e.g. using `flutter_secure_storage`)
-/// if you need persistence across app restarts.
+/// memory. Provide a custom implementation if you need persistence across app
+/// restarts.
 abstract class TokenStorage {
   /// Reads the stored access token, or `null` if none is stored.
   Future<String?> readAccessToken();
