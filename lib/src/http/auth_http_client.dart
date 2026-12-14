@@ -187,6 +187,18 @@ class AuthHttpClient extends http.BaseClient {
     return {'refreshToken': refreshToken};
   }
 
+  /// A fresh CSRF double-submit pair, `Cookie: csrf-token=<t>` and
+  /// `X-CSRF-Token: <t>`, in bearer mode (native) while no access token is
+  /// held; `null` otherwise.
+  ///
+  /// awesome-go-auth and awesome-lambda-auth check `POST /link-request`
+  /// against CSRF even without a session (its `csrfManualCheckRoutes`), unless
+  /// the request carries a bearer token. A browser holds the server's csrf
+  /// cookie and the client sends the header from it; a native app has no
+  /// cookie jar, so after an account conflict (no session yet) it sends the
+  /// pair itself. The servers compare the header with the cookie only.
+  Future<Map<String, String>?> standaloneCsrfHeaders() async => null;
+
   /// Like [logoutBody], but when no refresh token is held in memory (after an
   /// app restart, before any refresh) it reads the persisted one (see
   /// [useRefreshTokenStorage]).

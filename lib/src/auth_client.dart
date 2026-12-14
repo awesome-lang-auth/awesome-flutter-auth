@@ -9,6 +9,7 @@ import 'auth_user.dart';
 import 'models/auth_result.dart';
 import 'models/session_info.dart';
 import 'models/ui_config.dart';
+import 'native_sign_in.dart';
 import 'platform/native_auth_client.dart'
     if (dart.library.js_interop) 'platform/web_auth_client.dart' as platform;
 
@@ -280,6 +281,54 @@ abstract class AuthClient {
   /// Returns the authenticated [AuthUser], or `null` when the session could
   /// not be established.
   Future<AuthUser?> handleOAuthCallback();
+
+  // ---------------------------------------------------------------------------
+  // Native sign-in (platform SDK → id token → session)
+  // ---------------------------------------------------------------------------
+
+  /// Signs the person in with a provider's own SDK (Google Sign-In, Sign in
+  /// with Apple) and exchanges its id token for this server's session.
+  ///
+  /// 1. Generates a [NativeSignInNonce] (or uses [nonce]).
+  /// 2. Calls [NativeIdentityProvider.obtainCredential] with its hash.
+  /// 3. Calls [exchangeNativeCredential] with the credential and the raw
+  ///    nonce.
+  ///
+  /// Returns a [NativeSignInResult] for every outcome; a cancelled or
+  /// unavailable provider is [NativeSignInStep.cancelled] or
+  /// [NativeSignInStep.unavailable], with no request sent. The Flutter
+  /// adapters for Google and Apple are in the companion package
+  /// `awesome_flutter_auth_native_signin`.
+  Future<NativeSignInResult> signInWithNativeProvider(
+    NativeIdentityProvider provider, {
+    NativeSignInNonce? nonce,
+  });
+
+  /// Exchanges a provider's id token for this server's session: calls
+  /// `POST $apiPrefix/oauth/{provider}/native` with `idToken`, the raw nonce
+  /// ([rawNonce], whose SHA-256 the provider was given) and, when set, the
+  /// credential's `authorizationCode`, `givenName` and `familyName`
+  /// (awesome-go-auth 0.22+, awesome-lambda-auth 0.5+).
+  ///
+  /// Use it directly when the app obtains the token itself, for example from
+  /// Google's web button. It answers like [login]:
+  ///
+  /// - [NativeSignInStep.signedIn]: tokens in the body on native, cookies on
+  ///   web; the user is set and [AuthEventType.loggedIn] emitted.
+  /// - [NativeSignInStep.twoFactorRequired]: the login 2FA challenge, or the
+  ///   forced enrolment (`requires2FASetup`).
+  /// - [NativeSignInStep.accountConflict]: `409 OAUTH_ACCOUNT_CONFLICT`, with
+  ///   the address for [requestConflictLinkingEmail].
+  /// - [NativeSignInStep.failed]: any other answer.
+  ///
+  /// A 401/403 here is the answer about the token, never an expired session:
+  /// it triggers no refresh and no logout. Every id token is accepted once;
+  /// after any answer, ask the provider for a new one before trying again.
+  Future<NativeSignInResult> exchangeNativeCredential(
+    String provider,
+    NativeCredential credential, {
+    required String rawNonce,
+  });
 
   // ---------------------------------------------------------------------------
   // Streaming & UI config

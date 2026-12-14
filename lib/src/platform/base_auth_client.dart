@@ -12,6 +12,7 @@ import '../http/auth_http_client.dart';
 import '../models/auth_result.dart';
 import '../models/session_info.dart';
 import '../models/ui_config.dart';
+import '../native_sign_in.dart';
 
 /// Shared implementation of [AuthClient] used by both web and native platform
 /// clients. Sub-classes supply a platform-configured [AuthHttpClient] and may
@@ -676,8 +677,11 @@ abstract class BaseAuthClient implements AuthClient {
   @override
   Future<AuthResult<void>> requestLinkingEmail(
       String email, String provider) async {
-    final response = await httpClient
-        .apiPost('/link-request', body: {'email': email, 'provider': provider});
+    final response = await httpClient.apiPost(
+      '/link-request',
+      headers: await httpClient.standaloneCsrfHeaders(),
+      body: {'email': email, 'provider': provider},
+    );
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return AuthResult.success();
     }
@@ -703,8 +707,11 @@ abstract class BaseAuthClient implements AuthClient {
     // The backend does not receive a discriminator in the body; it infers the
     // context (standard linking vs. conflict-linking) from the presence or
     // absence of a valid auth token in the request.
+    // On native, with no session yet, the CSRF pair the servers check on
+    // this route (AuthHttpClient.standaloneCsrfHeaders).
     final response = await httpClient.apiPost(
       '/link-request',
+      headers: await httpClient.standaloneCsrfHeaders(),
       body: {'email': email, 'provider': provider},
     );
     if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -896,6 +903,25 @@ abstract class BaseAuthClient implements AuthClient {
     }
     return user;
   }
+
+  // -------------------------------------------------------------------------
+  // Native sign-in
+  // -------------------------------------------------------------------------
+
+  @override
+  Future<NativeSignInResult> signInWithNativeProvider(
+    NativeIdentityProvider provider, {
+    NativeSignInNonce? nonce,
+  }) =>
+      throw UnimplementedError('U1c: not implemented yet');
+
+  @override
+  Future<NativeSignInResult> exchangeNativeCredential(
+    String provider,
+    NativeCredential credential, {
+    required String rawNonce,
+  }) =>
+      throw UnimplementedError('U1c: not implemented yet');
 
   // -------------------------------------------------------------------------
   // Dispose
