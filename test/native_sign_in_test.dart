@@ -513,8 +513,14 @@ void main() {
 
   group('account conflict after a native sign-in: /link-request CSRF', () {
     /// awesome-go-auth's CSRF check on POST /link-request: without a bearer
-    /// token, the X-CSRF-Token header must equal the csrf-token cookie.
-    FakeServer conflictRealm() => FakeServer((request) async {
+    /// token, the X-CSRF-Token header must equal the csrf cookie, read as
+    /// go-auth's CookieValue does (`__Host-` > `__Secure-` > bare name).
+    ///
+    /// [edge]: a CDN in front of the realm that forwards only the realm's own
+    /// `__Host-` cookies (a bare cookie never reaches the origin).
+    /// [bareOnly]: a server that reads only the bare `csrf-token` name.
+    FakeServer conflictRealm({bool edge = false, bool bareOnly = false}) =>
+        FakeServer((request) async {
           switch (request.url.path) {
             case _nativePath:
               return jsonResp(409, {
@@ -526,11 +532,27 @@ void main() {
             case '/auth/link-request':
               final authorization = request.headers['authorization'] ?? '';
               if (!authorization.startsWith('Bearer ')) {
-                final cookie = request.headers['cookie'] ?? '';
-                final match =
-                    RegExp(r'(?:^|;\s*)csrf-token=([^;]+)').firstMatch(cookie);
+                final cookies = <String, String>{};
+                for (final part in (request.headers['cookie'] ?? '').split(';')) {
+                  final eq = part.indexOf('=');
+                  if (eq <= 0) continue;
+                  cookies[part.substring(0, eq).trim()] =
+                      part.substring(eq + 1).trim();
+                }
+                if (edge) {
+                  cookies.removeWhere((name, _) => !const {
+                        '__Host-accessToken',
+                        '__Host-refreshToken',
+                        '__Host-csrf-token',
+                      }.contains(name));
+                }
+                final token = bareOnly
+                    ? cookies['csrf-token']
+                    : cookies['__Host-csrf-token'] ??
+                        cookies['__Secure-csrf-token'] ??
+                        cookies['csrf-token'];
                 final header = request.headers['x-csrf-token'];
-                if (match == null || header == null || header != match[1]) {
+                if (token == null || header == null || header != token) {
                   return jsonResp(403, {
                     'error': 'CSRF token missing or invalid',
                     'code': 'CSRF_INVALID',
@@ -563,6 +585,34 @@ void main() {
       expect(FakeServer.bodyOf(sent),
           {'email': 'holder@example.com', 'provider': 'google'});
       expect(server.to('/auth/refresh'), isEmpty);
+    });
+
+    test(
+        'native behind an edge that forwards only __Host- cookies: '
+        'the link request passes', () async {
+      final server = conflictRealm(edge: true);
+      final client = clientModes['native']!(server);
+
+      final link =
+          await client.requestConflictLinkingEmail('holder@example.com', 'google');
+
+      expect(link.success, isTrue, reason: '${link.errorCode}');
+      final sent = server.to('/auth/link-request').single;
+      final token = sent.headers['x-csrf-token']!;
+      expect(token, matches(RegExp(r'^[0-9a-f]{64}$')));
+      expect(sent.headers['cookie'],
+          '__Host-csrf-token=$token; csrf-token=$token');
+    });
+
+    test('native against a server that reads only the bare csrf-token name',
+        () async {
+      final server = conflictRealm(bareOnly: true);
+      final client = clientModes['native']!(server);
+
+      final link =
+          await client.requestConflictLinkingEmail('holder@example.com', 'google');
+
+      expect(link.success, isTrue, reason: '${link.errorCode}');
     });
 
     test('native: each link request gets a fresh pair', () async {
