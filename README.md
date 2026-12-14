@@ -26,18 +26,19 @@ Supports **web** (including WASM) via HttpOnly cookies + CSRF, and **native** (i
 12. [Email management](#email-management)
 13. [Active sessions](#active-sessions)
 14. [OAuth (redirect-based)](#oauth-redirect-based)
-15. [Account linking](#account-linking)
-16. [AuthUser model](#authuser-model)
-17. [AuthResult\<T\>](#authresultt)
-18. [Custom TokenStorage](#custom-tokenstorage)
-19. [Internal behaviour — automatic refresh](#internal-behaviour--automatic-refresh)
-20. [Headless mode](#headless-mode)
-21. [Authenticated HTTP client (interceptor)](#authenticated-http-client-interceptor)
-22. [SSE stream](#sse-stream)
-23. [UI config](#ui-config)
-24. [WASM compatibility](#wasm-compatibility)
-25. [Offline token verification](#offline-token-verification)
-26. [License](#license)
+15. [Native sign-in (Google, Apple)](#native-sign-in-google-apple)
+16. [Account linking](#account-linking)
+17. [AuthUser model](#authuser-model)
+18. [AuthResult\<T\>](#authresultt)
+19. [Custom TokenStorage](#custom-tokenstorage)
+20. [Internal behaviour — automatic refresh](#internal-behaviour--automatic-refresh)
+21. [Headless mode](#headless-mode)
+22. [Authenticated HTTP client (interceptor)](#authenticated-http-client-interceptor)
+23. [SSE stream](#sse-stream)
+24. [UI config](#ui-config)
+25. [WASM compatibility](#wasm-compatibility)
+26. [Offline token verification](#offline-token-verification)
+27. [License](#license)
 
 ---
 
@@ -593,6 +594,84 @@ Wire your platform deep-link handler to call the appropriate client method:
 | Password reset | `auth.resetPassword(newPassword, token)` |
 | Magic link | `auth.verifyMagicLink(token)` |
 | OAuth callback | `auth.handleOAuthCallback()` |
+
+---
+
+## Native sign-in (Google, Apple)
+
+The provider's own SDK signs the person in on the device (Google Sign-In on
+Android and iOS, Sign in with Apple on iOS and macOS), and its OpenID Connect
+id token is exchanged for this server's session at
+`POST $apiPrefix/oauth/{provider}/native`. The answer is the same as
+`login()`: tokens in the body on native, cookies on web, or the 2FA
+challenge. Server side: awesome-go-auth 0.22+ / awesome-lambda-auth 0.5+
+(`oauth.providers.<name>.native.audiences`), Apple with awesome-go-auth 0.23+
+/ awesome-lambda-auth 0.6+.
+
+The adapters for the two SDKs are Flutter plugins, so they live in the
+companion package
+[`packages/awesome_flutter_auth_native_signin`](packages/awesome_flutter_auth_native_signin)
+and this package stays pure Dart:
+
+```dart
+import 'package:awesome_flutter_auth_native_signin/awesome_flutter_auth_native_signin.dart';
+
+final google = GoogleIdentityProvider(serverClientId: '<web client id>');
+final result = await auth.signInWithNativeProvider(google);
+// or: auth.signInWithNativeProvider(AppleIdentityProvider());
+
+switch (result.step) {
+  case NativeSignInStep.signedIn:
+    // result.data is the user; AuthEventType.loggedIn was emitted.
+    break;
+  case NativeSignInStep.twoFactorRequired:
+    // Like a login with requires2fa: validate2fa(result.tempToken!, code),
+    // or setup2fa(tempToken: …) when result.requires2FASetup.
+    break;
+  case NativeSignInStep.accountConflict:
+    // Another account holds the address: nothing is linked.
+    await auth.requestConflictLinkingEmail(result.email!, result.provider);
+    // Then completeConflictLinking(emailedToken) and sign in again with the
+    // provider: the id token of this attempt is spent.
+    break;
+  case NativeSignInStep.cancelled:
+  case NativeSignInStep.unavailable:
+    // Nothing was sent to the server.
+    break;
+  case NativeSignInStep.failed:
+    // result.errorCode: OAUTH_ID_TOKEN_INVALID, OAUTH_NONCE_MISMATCH,
+    // OAUTH_ID_TOKEN_REPLAYED (ask the provider again), …
+    break;
+}
+```
+
+**The nonce.** `signInWithNativeProvider` generates a `NativeSignInNonce`
+(32 random bytes), gives the SDK only its SHA-256 (lowercase hex), which the
+provider writes into the token's `nonce` claim, and sends the raw value to the
+server with the token. A token that leaks without the raw nonce cannot be
+exchanged, and the server accepts every token once.
+
+**Your own SDK call.** Implement `NativeIdentityProvider` (a `name` and
+`obtainCredential(hashedNonce:)` that throws `NativeSignInException` with
+`cancelled`, `unavailable` or `failed`), or call
+`exchangeNativeCredential(provider, NativeCredential(idToken: …), rawNonce:
+nonce.raw)` with a token you obtained for `nonce.hashed`.
+
+**Google on the web.** Google's web SDK signs in only from its rendered
+button: initialise it once with a nonce, render the button, and exchange each
+credential it reports:
+
+```dart
+final nonce = NativeSignInNonce.generate();
+await google.initializeForButton(nonce);
+google.buttonCredentials.listen((credential) =>
+    auth.exchangeNativeCredential('google', credential, rawNonce: nonce.raw));
+```
+
+**After an account conflict on native.** `/link-request` is CSRF-checked
+without a session; the native client sends the double-submit pair itself
+(`Cookie: csrf-token`, `X-CSRF-Token`), so `requestConflictLinkingEmail`
+works without any setup.
 
 ---
 

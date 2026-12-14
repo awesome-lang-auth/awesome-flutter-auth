@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -197,7 +198,24 @@ class AuthHttpClient extends http.BaseClient {
   /// cookie and the client sends the header from it; a native app has no
   /// cookie jar, so after an account conflict (no session yet) it sends the
   /// pair itself. The servers compare the header with the cookie only.
-  Future<Map<String, String>?> standaloneCsrfHeaders() async => null;
+  Future<Map<String, String>?> standaloneCsrfHeaders() async {
+    final bearerProvider = _bearerProvider;
+    if (bearerProvider == null) return null;
+    final pending = _pendingTokenClear;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    final bearer = await bearerProvider();
+    if (bearer != null && bearer.isNotEmpty) return null;
+    final random = Random.secure();
+    final token = List<String>.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return {'Cookie': 'csrf-token=$token', 'X-CSRF-Token': token};
+  }
 
   /// Like [logoutBody], but when no refresh token is held in memory (after an
   /// app restart, before any refresh) it reads the persisted one (see

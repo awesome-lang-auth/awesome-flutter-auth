@@ -912,16 +912,91 @@ abstract class BaseAuthClient implements AuthClient {
   Future<NativeSignInResult> signInWithNativeProvider(
     NativeIdentityProvider provider, {
     NativeSignInNonce? nonce,
-  }) =>
-      throw UnimplementedError('U1c: not implemented yet');
+  }) async {
+    final name = provider.name;
+    final attempt = nonce ?? NativeSignInNonce.generate();
+    final NativeCredential credential;
+    try {
+      credential =
+          await provider.obtainCredential(hashedNonce: attempt.hashed);
+    } on NativeSignInException catch (e) {
+      // Nothing is sent to the server.
+      return switch (e.kind) {
+        NativeSignInFailureKind.cancelled =>
+          NativeSignInResult.cancelled(name, error: e.message),
+        NativeSignInFailureKind.unavailable => NativeSignInResult.unavailable(
+            name,
+            error: e.message,
+            errorCode: e.code),
+        NativeSignInFailureKind.failed =>
+          NativeSignInResult.failure(name, e.message, errorCode: e.code),
+      };
+    }
+    if (credential.idToken.isEmpty) {
+      return NativeSignInResult.failure(
+          name, 'The provider returned no id token',
+          errorCode: 'ID_TOKEN_MISSING');
+    }
+    return exchangeNativeCredential(name, credential, rawNonce: attempt.raw);
+  }
 
   @override
   Future<NativeSignInResult> exchangeNativeCredential(
     String provider,
     NativeCredential credential, {
     required String rawNonce,
-  }) =>
-      throw UnimplementedError('U1c: not implemented yet');
+  }) async {
+    if (provider.isEmpty) {
+      return NativeSignInResult.failure(provider, 'No provider name',
+          errorCode: 'OAUTH_PROVIDER_REQUIRED');
+    }
+    // The 401/403 answers are about the token (OAUTH_ID_TOKEN_INVALID,
+    // OAUTH_NONCE_MISMATCH, OAUTH_ID_TOKEN_REPLAYED), not an expired session.
+    final response = await httpClient.apiPost(
+      '/oauth/${Uri.encodeComponent(provider)}/native',
+      body: credential.toRequestBody(rawNonce),
+      refreshOnUnauthorized: false,
+    );
+    final data = _parseBody(response);
+
+    final challenge = _twoFactorChallenge(response, data);
+    if (challenge != null) {
+      return NativeSignInResult.twoFactorRequired(
+        provider,
+        tempToken: challenge.tempToken,
+        availableMethods: challenge.methods,
+        requires2FASetup: challenge.setup,
+      );
+    }
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      final user = await checkSession();
+      if (user != null) {
+        _eventsController
+            .add(AuthEvent(type: AuthEventType.loggedIn, user: user));
+        return NativeSignInResult.signedIn(provider, user);
+      }
+      return NativeSignInResult.failure(
+          provider, 'The server opened no session',
+          statusCode: response.statusCode);
+    }
+
+    final code = _errorCode(response);
+    if (response.statusCode == 409 && code == 'OAUTH_ACCOUNT_CONFLICT') {
+      final email = data?['email'];
+      final conflictProvider = data?['provider'];
+      return NativeSignInResult.accountConflict(
+        conflictProvider is String && conflictProvider.isNotEmpty
+            ? conflictProvider
+            : provider,
+        email: email is String && email.isNotEmpty ? email : null,
+        error: _errorMessage(response),
+      );
+    }
+
+    return NativeSignInResult.failure(provider, _errorMessage(response),
+        errorCode: code, statusCode: response.statusCode);
+  }
 
   // -------------------------------------------------------------------------
   // Dispose

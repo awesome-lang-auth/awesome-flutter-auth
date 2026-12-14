@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:awesome_flutter_auth/awesome_flutter_auth.dart';
 // The federated plugin's platform interface: google_sign_in 7 fixes the nonce
 // at initialisation, so the adapter drives the platform directly to give
@@ -69,14 +71,95 @@ class GoogleIdentityProvider implements NativeIdentityProvider {
   /// otherwise (code `google_sign_in.<GoogleSignInExceptionCode>` or
   /// `ID_TOKEN_MISSING`).
   @override
-  Future<NativeCredential> obtainCredential({required String hashedNonce}) =>
-      throw UnimplementedError('U1c: not implemented yet');
+  Future<NativeCredential> obtainCredential(
+      {required String hashedNonce}) async {
+    final sdk = _sdk;
+    if (!sdk.supportsAuthenticate()) {
+      throw const NativeSignInException.unavailable(
+        'Google Sign-In cannot be started from code on this platform; '
+        "use Google's button (initializeForButton, buttonCredentials)",
+        code: 'GOOGLE_BUTTON_REQUIRED',
+      );
+    }
+    final AuthenticationResults results;
+    try {
+      await sdk.init(_parameters(hashedNonce));
+      results = await sdk.authenticate(const AuthenticateParameters());
+    } on GoogleSignInException catch (e) {
+      throw _translate(e);
+    }
+    return _credential(results.authenticationTokens.idToken);
+  }
 
-  /// Web: initialises Google's SDK once for its button.
-  Future<void> initializeForButton(NativeSignInNonce nonce) =>
-      throw UnimplementedError('U1c: not implemented yet');
+  /// Web: initialises Google's SDK once for its button with [nonce]'s hash.
+  ///
+  /// Google's web SDK keeps the nonce of its first initialisation for the
+  /// page's life, so keep [nonce] for as long and exchange every id token of
+  /// [buttonCredentials] with its raw value. The server still accepts every
+  /// token once.
+  Future<void> initializeForButton(NativeSignInNonce nonce) async {
+    try {
+      await _sdk.init(_parameters(nonce.hashed));
+    } on GoogleSignInException catch (e) {
+      throw _translate(e);
+    }
+  }
 
-  /// Web: the credentials of the sign-ins made with Google's button.
-  Stream<NativeCredential> get buttonCredentials =>
-      const Stream<NativeCredential>.empty();
+  /// Web: the credentials of the sign-ins made with Google's button, after
+  /// [initializeForButton].
+  ///
+  /// A failed or cancelled sign-in is an error event carrying a
+  /// [NativeSignInException]. Empty where the platform reports no events.
+  Stream<NativeCredential> get buttonCredentials {
+    final events = _sdk.authenticationEvents;
+    if (events == null) return const Stream<NativeCredential>.empty();
+    return events.transform(
+      StreamTransformer<AuthenticationEvent, NativeCredential>.fromHandlers(
+        handleData: (event, sink) {
+          switch (event) {
+            case AuthenticationEventSignIn():
+              try {
+                sink.add(_credential(event.authenticationTokens.idToken));
+              } on NativeSignInException catch (e) {
+                sink.addError(e);
+              }
+            case AuthenticationEventException():
+              sink.addError(_translate(event.exception));
+            case AuthenticationEventSignOut():
+              break;
+          }
+        },
+      ),
+    );
+  }
+
+  InitParameters _parameters(String hashedNonce) => InitParameters(
+        clientId: clientId,
+        serverClientId: serverClientId,
+        nonce: hashedNonce,
+        hostedDomain: hostedDomain,
+      );
+
+  static NativeCredential _credential(String? idToken) {
+    if (idToken == null || idToken.isEmpty) {
+      throw const NativeSignInException.failed(
+        'Google returned no id token',
+        code: 'ID_TOKEN_MISSING',
+      );
+    }
+    return NativeCredential(idToken: idToken);
+  }
+
+  static NativeSignInException _translate(GoogleSignInException e) {
+    final message = e.description ?? 'Google Sign-In failed (${e.code.name})';
+    final code = 'google_sign_in.${e.code.name}';
+    switch (e.code) {
+      case GoogleSignInExceptionCode.canceled:
+        return NativeSignInException.cancelled(message);
+      case GoogleSignInExceptionCode.uiUnavailable:
+        return NativeSignInException.unavailable(message, code: code);
+      default:
+        return NativeSignInException.failed(message, code: code);
+    }
+  }
 }

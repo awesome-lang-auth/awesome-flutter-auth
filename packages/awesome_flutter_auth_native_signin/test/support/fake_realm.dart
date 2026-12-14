@@ -25,7 +25,7 @@ String fakeIdToken({
       'nonce': nonce,
       'iat': 1765700000,
       'exp': 1765703600,
-      if (email != null) 'email': email,
+      'email': ?email,
       if (email != null) 'email_verified': true,
     }),
     base64Url.encode(utf8.encode('test-signature')).replaceAll('=', ''),

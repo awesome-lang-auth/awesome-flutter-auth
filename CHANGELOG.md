@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- **Native sign-in with a provider's own SDK (Google Sign-In, Sign in with Apple)**: the SDK signs the person in, and its OpenID Connect id token is exchanged for the server's session at `POST $apiPrefix/oauth/{provider}/native` (awesome-go-auth 0.22+, awesome-lambda-auth 0.5+; Apple with awesome-go-auth 0.23+ and awesome-lambda-auth 0.6+).
+  - `AuthClient.signInWithNativeProvider(provider, {nonce})`: generates the nonce, gives the provider only its SHA-256, and exchanges the credential with the raw nonce.
+  - `AuthClient.exchangeNativeCredential(provider, credential, {rawNonce})`: the exchange alone, for a token the app obtained itself (Google's web button).
+  - `NativeSignInResult` with a `NativeSignInStep`: `signedIn`, `twoFactorRequired` (the login challenge or the forced enrolment, with `tempToken`), `accountConflict` (`409 OAUTH_ACCOUNT_CONFLICT`, with the `email` for `requestConflictLinkingEmail`), `cancelled` and `unavailable` (nothing sent to the server), `failed` (`OAUTH_ID_TOKEN_INVALID`, `OAUTH_NONCE_MISMATCH`, `OAUTH_ID_TOKEN_REPLAYED`, `OAUTH_PROVIDER_UNAVAILABLE`, …). A 401/403 of the exchange is the answer about the token: no refresh, no logout.
+  - `NativeSignInNonce` (32 random bytes, base64url; `hashed` is the lowercase hex SHA-256, with pinenacl's SHA-256 on the VM, dart2js and dart2wasm), `NativeCredential` (`idToken`, and Apple's `authorizationCode`, `givenName`, `familyName`), the `NativeIdentityProvider` interface and `NativeSignInException`.
+  - The Flutter adapters `GoogleIdentityProvider` (google_sign_in 7) and `AppleIdentityProvider` (sign_in_with_apple 8) are in the companion package `packages/awesome_flutter_auth_native_signin`, so this package stays pure Dart.
+
+### Fixed
+
+- **`requestConflictLinkingEmail` and `requestLinkingEmail` on native without a session**: awesome-go-auth and awesome-lambda-auth check `POST /link-request` against CSRF even without a session, unless a bearer token is sent. A native client has no cookie jar, so after an account conflict the request was refused (`403 CSRF_INVALID`). In bearer mode, with no access token held, the client now sends a fresh double-submit pair (`Cookie: csrf-token=<t>`, `X-CSRF-Token: <t>`); `AuthHttpClient.standaloneCsrfHeaders()`. Web and signed-in native requests are unchanged.
+
+### Changed
+
+- `AuthClient` has two new methods (`signInWithNativeProvider`, `exchangeNativeCredential`): a class that `implements AuthClient` (a hand-written fake) must add them. Callers are unaffected.
+
+### Tests
+
+- `test/native_sign_in_test.dart` (VM, dart2js, dart2wasm; native and cookie mode): SHA-256 vectors at the block boundaries; the request body; every answer of the exchange; the nonce contract with a fake provider (the provider gets the hash, the server the raw nonce); cancelled, unavailable and failed providers send nothing; the conflict followed by a `/link-request` that passes a server-side double-submit check.
+- `packages/awesome_flutter_auth_native_signin/test` (new CI job): Google through a faked `GoogleSignInPlatform` and Apple through its faked method channel, each exchanged for a session against a fake realm that checks the nonce, the audience and single use; cancellation as a typed result; Apple unavailable on Android, Linux and Windows; Google's web button flow.
+
 ## 1.11.0
 
 ### Fixed

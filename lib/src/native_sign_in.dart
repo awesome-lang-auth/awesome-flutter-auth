@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:pinenacl/tweetnacl.dart' show TweetNaClExt;
+
 /// The nonce of one native sign-in (`POST $apiPrefix/oauth/{provider}/native`).
 ///
 /// The app keeps [raw] to itself and gives the provider's SDK only [hashed]
@@ -40,8 +42,16 @@ class NativeSignInNonce {
       NativeSignInNonce._(raw, hash(raw));
 
   /// The lowercase hex SHA-256 of the UTF-8 bytes of [raw].
-  static String hash(String raw) =>
-      throw UnimplementedError('U1c: not implemented yet');
+  static String hash(String raw) {
+    final digest = Uint8List(32);
+    TweetNaClExt.crypto_hash_sha256(
+        digest, Uint8List.fromList(utf8.encode(raw)));
+    final out = StringBuffer();
+    for (final byte in digest) {
+      out.write(byte.toRadixString(16).padLeft(2, '0'));
+    }
+    return out.toString();
+  }
 
   /// Leaves [raw] out, so a logged nonce cannot be paired with its token.
   @override
@@ -75,8 +85,16 @@ class NativeCredential {
 
   /// The body of `POST /oauth/{provider}/native` with the [rawNonce]: the
   /// optional fields only when they hold something.
-  Map<String, String> toRequestBody(String rawNonce) =>
-      throw UnimplementedError('U1c: not implemented yet');
+  Map<String, String> toRequestBody(String rawNonce) => {
+        'idToken': idToken,
+        'nonce': rawNonce,
+        if (authorizationCode case final code? when code.isNotEmpty)
+          'authorizationCode': code,
+        if (givenName case final name? when name.trim().isNotEmpty)
+          'givenName': name.trim(),
+        if (familyName case final name? when name.trim().isNotEmpty)
+          'familyName': name.trim(),
+      };
 
   /// Leaves the token and the code out.
   @override
