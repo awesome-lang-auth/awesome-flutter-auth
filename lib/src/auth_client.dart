@@ -294,9 +294,12 @@ abstract class AuthClient {
   /// 3. Calls [exchangeNativeCredential] with the credential and the raw
   ///    nonce.
   ///
-  /// Returns a [NativeSignInResult] for every outcome; a cancelled or
-  /// unavailable provider is [NativeSignInStep.cancelled] or
-  /// [NativeSignInStep.unavailable], with no request sent. The Flutter
+  /// Returns a [NativeSignInResult] for every outcome of the provider; a
+  /// cancelled or unavailable provider is [NativeSignInStep.cancelled] or
+  /// [NativeSignInStep.unavailable], and any other provider error is
+  /// [NativeSignInStep.failed] (`NATIVE_SIGN_IN_ERROR` when the provider did
+  /// not translate it), all with no request sent. A transport error of the
+  /// exchange is thrown, as by [login]. The Flutter
   /// adapters for Google and Apple are in the companion package
   /// `awesome_flutter_auth_native_signin`.
   Future<NativeSignInResult> signInWithNativeProvider(

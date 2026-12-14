@@ -32,6 +32,17 @@ class FakeProvider implements NativeIdentityProvider {
   }
 }
 
+/// A provider whose SDK throws something it does not translate.
+class ThrowingProvider implements NativeIdentityProvider {
+  @override
+  String get name => 'apple';
+
+  @override
+  Future<NativeCredential> obtainCredential(
+          {required String hashedNonce}) async =>
+      throw Exception('bridge exploded');
+}
+
 /// An id token as an SDK would hand it over. The client never reads it: the
 /// server verifies it, so a fixed unsigned string is enough here.
 const _googleIdToken = 'eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QifQ'
@@ -469,6 +480,19 @@ void main() {
 
         expect(result.step, NativeSignInStep.failed);
         expect(result.errorCode, 'google_sign_in.clientConfigurationError');
+        expect(server.requests, isEmpty);
+      });
+
+      test('an untranslated SDK error is a failure, nothing sent', () async {
+        final server = nativeRealm();
+        final client = mode.value(server);
+
+        final result =
+            await client.signInWithNativeProvider(ThrowingProvider());
+
+        expect(result.step, NativeSignInStep.failed);
+        expect(result.errorCode, 'NATIVE_SIGN_IN_ERROR');
+        expect(result.error, contains('bridge exploded'));
         expect(server.requests, isEmpty);
       });
 

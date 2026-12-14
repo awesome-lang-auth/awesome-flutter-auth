@@ -931,6 +931,11 @@ abstract class BaseAuthClient implements AuthClient {
         NativeSignInFailureKind.failed =>
           NativeSignInResult.failure(name, e.message, errorCode: e.code),
       };
+    } on Exception catch (e) {
+      // An SDK error the provider did not translate (a plugin's plain
+      // Exception, a PlatformException): a failure, nothing sent.
+      return NativeSignInResult.failure(name, '$e',
+          errorCode: 'NATIVE_SIGN_IN_ERROR');
     }
     if (credential.idToken.isEmpty) {
       return NativeSignInResult.failure(
