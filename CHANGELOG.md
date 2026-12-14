@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **`requestConflictLinkingEmail` and `requestLinkingEmail` on native without a session**: awesome-go-auth and awesome-lambda-auth check `POST /link-request` against CSRF even without a session, unless a bearer token is sent. A native client has no cookie jar, so after an account conflict the request was refused (`403 CSRF_INVALID`). In bearer mode, with no access token held, the client now sends a fresh double-submit pair (`Cookie: csrf-token=<t>`, `X-CSRF-Token: <t>`); `AuthHttpClient.standaloneCsrfHeaders()`. Web and signed-in native requests are unchanged.
+- **`requestConflictLinkingEmail` and `requestLinkingEmail` on native without a session**: awesome-go-auth and awesome-lambda-auth check `POST /link-request` against CSRF even without a session, unless a bearer token is sent. A native client has no cookie jar, so after an account conflict the request was refused (`403 CSRF_INVALID`). In bearer mode, with no access token held, the client now sends a fresh double-submit pair (`Cookie: __Host-csrf-token=<t>; csrf-token=<t>`, `X-CSRF-Token: <t>`); `AuthHttpClient.standaloneCsrfHeaders()`. The cookie carries the `__Host-` name, which the servers read first and which a CDN forwarding only the server's own `__Host-` cookies lets through (a bare cookie is stripped there), and the bare name for a server that reads only that one. Web and signed-in native requests are unchanged.
 
 ### Changed
 
@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Tests
 
-- `test/native_sign_in_test.dart` (VM, dart2js, dart2wasm; native and cookie mode): SHA-256 vectors at the block boundaries; the request body; every answer of the exchange; the nonce contract with a fake provider (the provider gets the hash, the server the raw nonce); cancelled, unavailable and failed providers send nothing; the conflict followed by a `/link-request` that passes a server-side double-submit check.
+- `test/native_sign_in_test.dart` (VM, dart2js, dart2wasm; native and cookie mode): SHA-256 vectors at the block boundaries; the request body; every answer of the exchange; the nonce contract with a fake provider (the provider gets the hash, the server the raw nonce); cancelled, unavailable and failed providers send nothing; the conflict followed by a `/link-request` that passes a server-side double-submit check, also behind an edge that forwards only `__Host-` cookies and against a server that reads only the bare name.
 - `packages/awesome_flutter_auth_native_signin/test` (new CI job): Google through a faked `GoogleSignInPlatform` and Apple through its faked method channel, each exchanged for a session against a fake realm that checks the nonce, the audience and single use; cancellation as a typed result; Apple unavailable on Android, Linux and Windows; Google's web button flow.
 
 ## 1.11.0

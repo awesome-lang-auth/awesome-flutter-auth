@@ -670,8 +670,11 @@ google.buttonCredentials.listen((credential) =>
 
 **After an account conflict on native.** `/link-request` is CSRF-checked
 without a session; the native client sends the double-submit pair itself
-(`Cookie: csrf-token`, `X-CSRF-Token`), so `requestConflictLinkingEmail`
-works without any setup.
+(`Cookie: __Host-csrf-token=<t>; csrf-token=<t>`, `X-CSRF-Token: <t>`), so
+`requestConflictLinkingEmail` works without any setup. The `__Host-` name is
+the one the servers read first and the one a CDN that forwards only the
+server's own `__Host-` cookies lets through; the bare name covers a server
+that reads only `csrf-token`.
 
 ---
 

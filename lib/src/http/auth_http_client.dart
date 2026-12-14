@@ -188,9 +188,9 @@ class AuthHttpClient extends http.BaseClient {
     return {'refreshToken': refreshToken};
   }
 
-  /// A fresh CSRF double-submit pair, `Cookie: csrf-token=<t>` and
-  /// `X-CSRF-Token: <t>`, in bearer mode (native) while no access token is
-  /// held; `null` otherwise.
+  /// A fresh CSRF double-submit pair,
+  /// `Cookie: __Host-csrf-token=<t>; csrf-token=<t>` and `X-CSRF-Token: <t>`,
+  /// in bearer mode (native) while no access token is held; `null` otherwise.
   ///
   /// awesome-go-auth and awesome-lambda-auth check `POST /link-request`
   /// against CSRF even without a session (its `csrfManualCheckRoutes`), unless
@@ -198,6 +198,12 @@ class AuthHttpClient extends http.BaseClient {
   /// cookie and the client sends the header from it; a native app has no
   /// cookie jar, so after an account conflict (no session yet) it sends the
   /// pair itself. The servers compare the header with the cookie only.
+  ///
+  /// The cookie goes under two names with the same value. `__Host-csrf-token`
+  /// is the name the servers read first and the one a CDN that forwards only
+  /// the servers' own cookie names lets through (a bare name is commonly
+  /// stripped there, being plantable by a sibling host). The bare
+  /// `csrf-token` covers a server that reads only that name.
   Future<Map<String, String>?> standaloneCsrfHeaders() async {
     final bearerProvider = _bearerProvider;
     if (bearerProvider == null) return null;
@@ -214,7 +220,10 @@ class AuthHttpClient extends http.BaseClient {
       32,
       (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    return {'Cookie': 'csrf-token=$token', 'X-CSRF-Token': token};
+    return {
+      'Cookie': '__Host-csrf-token=$token; csrf-token=$token',
+      'X-CSRF-Token': token,
+    };
   }
 
   /// Like [logoutBody], but when no refresh token is held in memory (after an
