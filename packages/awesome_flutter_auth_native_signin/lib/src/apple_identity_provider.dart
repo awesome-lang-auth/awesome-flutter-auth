@@ -60,47 +60,6 @@ class AppleIdentityProvider implements NativeIdentityProvider {
   /// cannot use it, `failed` otherwise (code
   /// `sign_in_with_apple.<AuthorizationErrorCode>` or `ID_TOKEN_MISSING`).
   @override
-  Future<NativeCredential> obtainCredential(
-      {required String hashedNonce}) async {
-    if (!isSupportedHere) {
-      throw NativeSignInException.unavailable(
-        kIsWeb
-            ? 'Sign in with Apple on the web needs webAuthenticationOptions'
-            : 'Sign in with Apple is not available on '
-                '${defaultTargetPlatform.name}',
-      );
-    }
-    final AuthorizationCredentialAppleID credential;
-    try {
-      credential = await SignInWithApple.getAppleIDCredential(
-        scopes: scopes,
-        nonce: hashedNonce,
-        webAuthenticationOptions: kIsWeb ? webAuthenticationOptions : null,
-      );
-    } on SignInWithAppleAuthorizationException catch (e) {
-      if (e.code == AuthorizationErrorCode.canceled) {
-        throw NativeSignInException.cancelled(e.message);
-      }
-      throw NativeSignInException.failed(e.message,
-          code: 'sign_in_with_apple.${e.code.name}');
-    } on SignInWithAppleNotSupportedException catch (e) {
-      throw NativeSignInException.unavailable(e.message);
-    } on SignInWithAppleException catch (e) {
-      throw NativeSignInException.failed('$e',
-          code: 'sign_in_with_apple.error');
-    }
-    final idToken = credential.identityToken;
-    if (idToken == null || idToken.isEmpty) {
-      throw const NativeSignInException.failed(
-        'Apple returned no id token',
-        code: 'ID_TOKEN_MISSING',
-      );
-    }
-    return NativeCredential(
-      idToken: idToken,
-      authorizationCode: credential.authorizationCode,
-      givenName: credential.givenName,
-      familyName: credential.familyName,
-    );
-  }
+  Future<NativeCredential> obtainCredential({required String hashedNonce}) =>
+      throw UnimplementedError('U1c: not implemented yet');
 }
