@@ -93,5 +93,8 @@ jobs:
       - name: Analyze code
         run: flutter analyze
 
+      - name: Publish dry run (pub.dev checks)
+        run: flutter pub publish --dry-run
+
       - name: Run tests
         run: flutter test
