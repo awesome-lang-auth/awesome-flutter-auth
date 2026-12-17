@@ -28,6 +28,7 @@ build/web/
 example/server/node_modules/
 example/server/package-lock.json
 
-# Publishing only (pub reads .pubignore instead of .gitignore here):
-# the Flutter companion package is published on its own.
-/packages/
+# The Flutter companion package in packages/ is published on its own: pub
+# leaves nested packages (folders with their own pubspec.yaml) out of the
+# archive, so no rule is needed here (a rule would also hide the companion
+# package from its own `flutter pub publish`).
