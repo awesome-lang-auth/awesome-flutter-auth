@@ -45,5 +45,8 @@ jobs:
             exit 1
           fi
 
+      - name: Let pub see this package (the root .pubignore hides packages/ from the root package's archive)
+        run: sed -i '\#^/packages/$#d' ../../.pubignore
+
       - name: Publish
         run: flutter pub publish --force

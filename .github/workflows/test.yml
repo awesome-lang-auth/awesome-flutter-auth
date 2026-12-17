@@ -37,8 +37,8 @@ jobs:
       - name: Publish dry run (no file of packages/ in the archive)
         run: |
           set -eu
-          dart pub publish --dry-run | tee dry-run.txt
-          if grep -q 'packages' dry-run.txt; then
+          dart pub publish --dry-run | tee "$RUNNER_TEMP/dry-run.txt"
+          if grep -qE '── packages$' "$RUNNER_TEMP/dry-run.txt"; then
             echo "::error::the archive of awesome_flutter_auth contains packages/"
             exit 1
           fi
@@ -101,6 +101,9 @@ jobs:
 
       - name: Analyze code
         run: flutter analyze
+
+      - name: Let pub see this package (the root .pubignore hides packages/ from the root package's archive)
+        run: sed -i '\#^/packages/$#d' ../../.pubignore
 
       - name: Publish dry run (pub.dev checks)
         run: flutter pub publish --dry-run
