@@ -1,0 +1,52 @@
+name: Publish awesome_flutter_auth_native_signin to pub.dev
+
+# The Flutter companion package in packages/awesome_flutter_auth_native_signin.
+# Tag pattern on pub.dev (Admin > Automated publishing):
+#   awesome_flutter_auth_native_signin-v{{version}}
+# The first version is published by hand (`flutter pub publish` in the package
+# folder): pub.dev only automates packages that already exist.
+
+on:
+  push:
+    tags:
+      - 'awesome_flutter_auth_native_signin-v[0-9]+.[0-9]+.[0-9]+*'
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Required for authentication using OIDC
+    defaults:
+      run:
+        working-directory: packages/awesome_flutter_auth_native_signin
+    steps:
+      - uses: actions/checkout@v4
+
+      # Sets up the OIDC credentials for pub.dev.
+      - uses: dart-lang/setup-dart@v1
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.8"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check the tag matches pubspec.yaml
+        run: |
+          set -eu
+          want="${GITHUB_REF_NAME#awesome_flutter_auth_native_signin-v}"
+          have=$(sed -n 's/^version: //p' pubspec.yaml)
+          if [ "$want" != "$have" ]; then
+            echo "::error::tag version $want differs from pubspec.yaml $have"
+            exit 1
+          fi
+
+      - name: Let pub see this package (the root .pubignore hides packages/ from the root package's archive)
+        run: sed -i '\#^/packages/$#d' ../../.pubignore
+
+      - name: Publish
+        run: flutter pub publish --force

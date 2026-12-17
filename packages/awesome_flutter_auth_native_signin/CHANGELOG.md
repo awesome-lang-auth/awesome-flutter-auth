@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 - `GoogleIdentityProvider` (google_sign_in 7.2.0): Android and iOS sign-in with a nonce per attempt; the web button flow (`initializeForButton`, `buttonCredentials`).
 - `AppleIdentityProvider` (sign_in_with_apple 8.1.0): iOS and macOS, the web with `webAuthenticationOptions`; unavailable on Android.

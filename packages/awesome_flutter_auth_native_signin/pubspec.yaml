@@ -4,10 +4,8 @@ description: >-
   the platform SDK signs the person in, and the id token is exchanged for the
   awesome-lang-auth server's session.
 version: 0.1.0
-# Not published yet: it depends on the root package by path until
-# awesome_flutter_auth with native sign-in is on pub.dev.
-publish_to: none
-repository: https://github.com/awesome-lang-auth/awesome-flutter-auth
+repository: https://github.com/awesome-lang-auth/awesome-flutter-auth/tree/main/packages/awesome_flutter_auth_native_signin
+issue_tracker: https://github.com/awesome-lang-auth/awesome-flutter-auth/issues
 
 environment:
   sdk: '>=3.11.0 <4.0.0'
@@ -16,12 +14,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  awesome_flutter_auth:
-    path: ../..
-  # Exact pins: the platform SDK bridges whose channels the tests fake.
-  google_sign_in: 7.2.0
-  google_sign_in_platform_interface: 3.1.0
-  sign_in_with_apple: 8.1.0
+  awesome_flutter_auth: ^1.12.0
+  # Compatible ranges (pub.dev asks for them); the tests fake these SDKs'
+  # platform channels, so CI runs them on the newest versions in range.
+  google_sign_in: ^7.2.0
+  google_sign_in_platform_interface: ^3.1.0
+  sign_in_with_apple: ^8.1.0
 
 dev_dependencies:
   flutter_test:
