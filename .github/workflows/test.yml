@@ -65,3 +65,33 @@ jobs:
 
       - name: Run tests on Chrome (${{ matrix.compiler }})
         run: dart test -p chrome -c ${{ matrix.compiler }} ${{ matrix.tests }}
+
+  native-signin:
+    # The Flutter companion package (packages/awesome_flutter_auth_native_signin):
+    # the Google Sign-In and Sign in with Apple adapters, tested with faked
+    # platform channels. It depends on this package by path.
+    name: Native sign-in adapters (Flutter)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/awesome_flutter_auth_native_signin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.8"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze code
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test

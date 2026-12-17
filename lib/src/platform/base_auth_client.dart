@@ -12,6 +12,7 @@ import '../http/auth_http_client.dart';
 import '../models/auth_result.dart';
 import '../models/session_info.dart';
 import '../models/ui_config.dart';
+import '../native_sign_in.dart';
 
 /// Shared implementation of [AuthClient] used by both web and native platform
 /// clients. Sub-classes supply a platform-configured [AuthHttpClient] and may
@@ -676,8 +677,11 @@ abstract class BaseAuthClient implements AuthClient {
   @override
   Future<AuthResult<void>> requestLinkingEmail(
       String email, String provider) async {
-    final response = await httpClient
-        .apiPost('/link-request', body: {'email': email, 'provider': provider});
+    final response = await httpClient.apiPost(
+      '/link-request',
+      headers: await httpClient.standaloneCsrfHeaders(),
+      body: {'email': email, 'provider': provider},
+    );
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return AuthResult.success();
     }
@@ -703,8 +707,11 @@ abstract class BaseAuthClient implements AuthClient {
     // The backend does not receive a discriminator in the body; it infers the
     // context (standard linking vs. conflict-linking) from the presence or
     // absence of a valid auth token in the request.
+    // On native, with no session yet, the CSRF pair the servers check on
+    // this route (AuthHttpClient.standaloneCsrfHeaders).
     final response = await httpClient.apiPost(
       '/link-request',
+      headers: await httpClient.standaloneCsrfHeaders(),
       body: {'email': email, 'provider': provider},
     );
     if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -895,6 +902,105 @@ abstract class BaseAuthClient implements AuthClient {
       _eventsController.add(AuthEvent(type: AuthEventType.loggedIn, user: user));
     }
     return user;
+  }
+
+  // -------------------------------------------------------------------------
+  // Native sign-in
+  // -------------------------------------------------------------------------
+
+  @override
+  Future<NativeSignInResult> signInWithNativeProvider(
+    NativeIdentityProvider provider, {
+    NativeSignInNonce? nonce,
+  }) async {
+    final name = provider.name;
+    final attempt = nonce ?? NativeSignInNonce.generate();
+    final NativeCredential credential;
+    try {
+      credential =
+          await provider.obtainCredential(hashedNonce: attempt.hashed);
+    } on NativeSignInException catch (e) {
+      // Nothing is sent to the server.
+      return switch (e.kind) {
+        NativeSignInFailureKind.cancelled =>
+          NativeSignInResult.cancelled(name, error: e.message),
+        NativeSignInFailureKind.unavailable => NativeSignInResult.unavailable(
+            name,
+            error: e.message,
+            errorCode: e.code),
+        NativeSignInFailureKind.failed =>
+          NativeSignInResult.failure(name, e.message, errorCode: e.code),
+      };
+    } on Exception catch (e) {
+      // An SDK error the provider did not translate (a plugin's plain
+      // Exception, a PlatformException): a failure, nothing sent.
+      return NativeSignInResult.failure(name, '$e',
+          errorCode: 'NATIVE_SIGN_IN_ERROR');
+    }
+    if (credential.idToken.isEmpty) {
+      return NativeSignInResult.failure(
+          name, 'The provider returned no id token',
+          errorCode: 'ID_TOKEN_MISSING');
+    }
+    return exchangeNativeCredential(name, credential, rawNonce: attempt.raw);
+  }
+
+  @override
+  Future<NativeSignInResult> exchangeNativeCredential(
+    String provider,
+    NativeCredential credential, {
+    required String rawNonce,
+  }) async {
+    if (provider.isEmpty) {
+      return NativeSignInResult.failure(provider, 'No provider name',
+          errorCode: 'OAUTH_PROVIDER_REQUIRED');
+    }
+    // The 401/403 answers are about the token (OAUTH_ID_TOKEN_INVALID,
+    // OAUTH_NONCE_MISMATCH, OAUTH_ID_TOKEN_REPLAYED), not an expired session.
+    final response = await httpClient.apiPost(
+      '/oauth/${Uri.encodeComponent(provider)}/native',
+      body: credential.toRequestBody(rawNonce),
+      refreshOnUnauthorized: false,
+    );
+    final data = _parseBody(response);
+
+    final challenge = _twoFactorChallenge(response, data);
+    if (challenge != null) {
+      return NativeSignInResult.twoFactorRequired(
+        provider,
+        tempToken: challenge.tempToken,
+        availableMethods: challenge.methods,
+        requires2FASetup: challenge.setup,
+      );
+    }
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      final user = await checkSession();
+      if (user != null) {
+        _eventsController
+            .add(AuthEvent(type: AuthEventType.loggedIn, user: user));
+        return NativeSignInResult.signedIn(provider, user);
+      }
+      return NativeSignInResult.failure(
+          provider, 'The server opened no session',
+          statusCode: response.statusCode);
+    }
+
+    final code = _errorCode(response);
+    if (response.statusCode == 409 && code == 'OAUTH_ACCOUNT_CONFLICT') {
+      final email = data?['email'];
+      final conflictProvider = data?['provider'];
+      return NativeSignInResult.accountConflict(
+        conflictProvider is String && conflictProvider.isNotEmpty
+            ? conflictProvider
+            : provider,
+        email: email is String && email.isNotEmpty ? email : null,
+        error: _errorMessage(response),
+      );
+    }
+
+    return NativeSignInResult.failure(provider, _errorMessage(response),
+        errorCode: code, statusCode: response.statusCode);
   }
 
   // -------------------------------------------------------------------------

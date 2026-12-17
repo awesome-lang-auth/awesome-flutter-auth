@@ -270,3 +270,162 @@ class TotpSetupData {
     );
   }
 }
+
+/// Where a native sign-in (`AuthClient.signInWithNativeProvider`,
+/// `AuthClient.exchangeNativeCredential`) ended.
+enum NativeSignInStep {
+  /// The session is open ([AuthResult.data] is the user);
+  /// `AuthEventType.loggedIn` was emitted.
+  signedIn,
+
+  /// The account has a second factor: finish like a [LoginResult] with
+  /// `requires2fa`, with [NativeSignInResult.tempToken] and one of
+  /// [NativeSignInResult.availableMethods] (`validate2fa`, `validateSms`,
+  /// `send2faSms`). With [NativeSignInResult.requires2FASetup] the account
+  /// must enrol a factor first (`setup2fa(tempToken: …)`).
+  twoFactorRequired,
+
+  /// Another account holds the provider's address (`409
+  /// OAUTH_ACCOUNT_CONFLICT`). Nothing is linked: call
+  /// `requestConflictLinkingEmail(result.email!, result.provider)`, then
+  /// `completeConflictLinking` with the emailed token, then sign in with the
+  /// provider again — the id token of this attempt is spent.
+  accountConflict,
+
+  /// The person closed the provider's sheet or popup. Nothing was sent to the
+  /// server.
+  cancelled,
+
+  /// The provider cannot sign in on this platform or configuration. Nothing
+  /// was sent to the server.
+  unavailable,
+
+  /// The provider's SDK or the server refused: see [AuthResult.error],
+  /// [AuthResult.errorCode] and [AuthResult.statusCode]. Server codes
+  /// include `OAUTH_ID_TOKEN_INVALID`, `OAUTH_NONCE_MISMATCH` (a client bug),
+  /// `OAUTH_ID_TOKEN_REPLAYED` (ask the provider for a new token),
+  /// `OAUTH_PROVIDER_UNAVAILABLE` (503) and a 404 for a provider the server
+  /// does not accept natively.
+  failed,
+}
+
+/// The result of a native sign-in with a provider's SDK.
+///
+/// [success] is `true` for [NativeSignInStep.signedIn] and
+/// [NativeSignInStep.twoFactorRequired], as a [LoginResult] that asks for
+/// 2FA is a success.
+class NativeSignInResult extends AuthResult<AuthUser> {
+  /// Where the sign-in ended.
+  final NativeSignInStep step;
+
+  /// The provider's name on the server (`google`, `apple`).
+  final String provider;
+
+  /// [NativeSignInStep.twoFactorRequired]: the temp token for the 2FA calls.
+  final String? tempToken;
+
+  /// [NativeSignInStep.twoFactorRequired]: the 2FA methods available.
+  final List<String> availableMethods;
+
+  /// [NativeSignInStep.twoFactorRequired]: the account must enrol a second
+  /// factor first (`2FA_SETUP_REQUIRED`).
+  final bool requires2FASetup;
+
+  /// [NativeSignInStep.accountConflict]: the address another account holds,
+  /// for `requestConflictLinkingEmail`.
+  final String? email;
+
+  NativeSignInResult._({
+    required this.step,
+    required this.provider,
+    super.data,
+    super.error,
+    super.errorCode,
+    super.statusCode,
+    this.tempToken,
+    this.availableMethods = const [],
+    this.requires2FASetup = false,
+    this.email,
+  }) : super._(
+          success: step == NativeSignInStep.signedIn ||
+              step == NativeSignInStep.twoFactorRequired,
+        );
+
+  factory NativeSignInResult.signedIn(String provider, AuthUser user) =>
+      NativeSignInResult._(
+        step: NativeSignInStep.signedIn,
+        provider: provider,
+        data: user,
+      );
+
+  factory NativeSignInResult.twoFactorRequired(
+    String provider, {
+    required String tempToken,
+    required List<String> availableMethods,
+    bool requires2FASetup = false,
+  }) =>
+      NativeSignInResult._(
+        step: NativeSignInStep.twoFactorRequired,
+        provider: provider,
+        tempToken: tempToken,
+        availableMethods: availableMethods,
+        requires2FASetup: requires2FASetup,
+      );
+
+  factory NativeSignInResult.accountConflict(
+    String provider, {
+    String? email,
+    String error = 'An account with this email already exists',
+  }) =>
+      NativeSignInResult._(
+        step: NativeSignInStep.accountConflict,
+        provider: provider,
+        email: email,
+        error: error,
+        errorCode: 'OAUTH_ACCOUNT_CONFLICT',
+        statusCode: 409,
+      );
+
+  factory NativeSignInResult.cancelled(
+    String provider, {
+    String error = 'Sign-in cancelled',
+  }) =>
+      NativeSignInResult._(
+        step: NativeSignInStep.cancelled,
+        provider: provider,
+        error: error,
+        errorCode: 'NATIVE_SIGN_IN_CANCELLED',
+      );
+
+  factory NativeSignInResult.unavailable(
+    String provider, {
+    required String error,
+    String? errorCode,
+  }) =>
+      NativeSignInResult._(
+        step: NativeSignInStep.unavailable,
+        provider: provider,
+        error: error,
+        errorCode: errorCode ?? 'NATIVE_SIGN_IN_UNAVAILABLE',
+      );
+
+  factory NativeSignInResult.failure(
+    String provider,
+    String error, {
+    String? errorCode,
+    int? statusCode,
+  }) =>
+      NativeSignInResult._(
+        step: NativeSignInStep.failed,
+        provider: provider,
+        error: error,
+        errorCode: errorCode,
+        statusCode: statusCode,
+      );
+
+  @override
+  String toString() =>
+      'NativeSignInResult(step: ${step.name}, provider: $provider, '
+      'methods: $availableMethods, requires2FASetup: $requires2FASetup, '
+      'error: $error, errorCode: $errorCode, statusCode: $statusCode)';
+}

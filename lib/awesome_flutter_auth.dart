@@ -18,4 +18,5 @@ export 'src/models/auth_redirect.dart';
 export 'src/models/auth_result.dart';
 export 'src/models/session_info.dart';
 export 'src/models/ui_config.dart';
+export 'src/native_sign_in.dart';
 export 'offline_tokens.dart';
